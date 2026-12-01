@@ -44,8 +44,9 @@ Skills 负责硬件开发工作流和独立云端客户端。设备事实与原�
 | [codecraft-capabilities-asr](codecraft-capabilities-asr/SKILL.md) | WAV 转录、实时 ASR/STT、状态查询与恢复 |
 | [codecraft-capabilities-tts](codecraft-capabilities-tts/SKILL.md) | WAV 合成与可选归档 |
 | [codecraft-capabilities-image-generation](codecraft-capabilities-image-generation/SKILL.md) | 可配置尺寸的图像生成与可选归档 |
+| [codecraft-capabilities-ota](codecraft-capabilities-ota/SKILL.md) | 社区固件 Owner 查询与发布 OTA 版本、灰度与升级事件；设备更新检查 |
 
-每个包包含 contract.json、SKILL.md、公开 API/设备接入/原生集成参考、可移植的 C 认证头文件、Agent 元数据和包内脚本。复制完整目录即可独立使用。MCU/Linux 集成使用设备自己的网络栈；Python 和 SenseCraft CLI 是工作站工具，不是固件依赖。可选辅助脚本需要 Python 3.10+；实时流需要 websockets==15.0.1，图像解码需要 Python 3.11+ 和 Pillow==13.0.0，按各包说明配置环境。无需硬件目录、兄弟包或仓库 CLI。准确限制、默认值、计费声明和未知项由该包契约与 API 参考说明；[生成索引](../docs/skill-inventory.json)提供 ID、操作及各自版本。
+OTA 包是由 Owner 操作的工具，没有 contract.json：它使用 Owner 的 SenseCraft 访问令牌（不是 DeviceKey）认证，所有写操作都需要 `--confirm`。其余每个包包含 contract.json、SKILL.md、公开 API/设备接入/原生集成参考、可移植的 C 认证头文件、Agent 元数据和包内脚本。复制完整目录即可独立使用。MCU/Linux 集成使用设备自己的网络栈；Python 和 SenseCraft CLI 是工作站工具，不是固件依赖。可选辅助脚本需要 Python 3.10+；实时流需要 websockets==15.0.1，图像解码需要 Python 3.11+ 和 Pillow==13.0.0，按各包说明配置环境。无需硬件目录、兄弟包或仓库 CLI。准确限制、默认值、计费声明和未知项由该包契约与 API 参考说明；[生成索引](../docs/skill-inventory.json)提供 ID、操作及各自版本。
 
 各包的接入参考说明 API 地址来源、EUI/DeviceKey 获取、私有文件导入及访问检查；共同流程见 [LLM 接入参考](codecraft-capabilities-llm/references/onboarding.md)。优先复用现有配置。文档所依据的 CLI 版本尚未导出 CodeCraft Device API 地址，仅有平台网关不能证明对应服务映射。缺少地址时应保留现有凭证，不应阻断独立的本地导入或已配置环境中的 CLI 设备接入操作。
 

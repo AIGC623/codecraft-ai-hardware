@@ -109,7 +109,7 @@ a failed operation must be diagnosed through `codecraft-development-debug` befor
 | Documentation or Agent rules | Part II, `docs/README.md`, affected rules and their referenced files |
 | Skills or validation changes | `skills/README.md`, `skills/validation.md`, `docs/development/testing.md`, affected Skills and validation implementation |
 | SenseCraft platform operation or external CLI setup | `docs/development/sensecraft-cli.md`, the official installed `sensecraft-cli/SKILL.md`, and its task-specific reference |
-| CodeCraft cloud API operation | The matching `skills/codecraft-capabilities-{llm,asr,tts,image-generation}/SKILL.md` and its API reference; use only existing task authorization |
+| CodeCraft cloud API operation | The matching `skills/codecraft-capabilities-{llm,asr,tts,image-generation,ota}/SKILL.md` and its API reference; use only existing task authorization |
 | Repository tooling or package maintenance | `tools/AGENTS.md`, affected tool modules and their tests; keep the Rust `codecraft` binary as the public entry |
 | Commit or PR | `docs/development/ai-guide.md`, `.github/CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md` |
 | Upload, online flashing, or sharing firmware | The CodeCraft Hub section below and the linked CLI documentation |

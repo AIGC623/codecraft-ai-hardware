@@ -59,8 +59,9 @@ not require it, and installation never authorizes a platform operation.
 | [codecraft-capabilities-asr](codecraft-capabilities-asr/SKILL.md) | WAV transcription, realtime ASR/STT, status and recovery |
 | [codecraft-capabilities-tts](codecraft-capabilities-tts/SKILL.md) | WAV synthesis and optional archival |
 | [codecraft-capabilities-image-generation](codecraft-capabilities-image-generation/SKILL.md) | Configurable image dimensions and optional archival |
+| [codecraft-capabilities-ota](codecraft-capabilities-ota/SKILL.md) | Community firmware owners: query and publish OTA releases, rollout and upgrade events; device update checks |
 
-Each package contains contract.json, SKILL.md, public API/onboarding/native
+The OTA package is an owner-operated tool with no contract.json: it authenticates with the owner's SenseCraft access token (not a DeviceKey) and each of its write operations requires `--confirm`. Each other package contains contract.json, SKILL.md, public API/onboarding/native
 integration references, a portable C authentication header, Agent metadata and
 package-local scripts. Copy the complete directory for independent use. MCU/Linux
 integration uses the device networking stack; Python and SenseCraft CLI are

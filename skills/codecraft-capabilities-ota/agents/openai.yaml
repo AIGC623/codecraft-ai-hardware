@@ -1,0 +1,4 @@
+interface:
+  display_name: "CodeCraft OTA"
+  short_description: "Publish and query CodeCraft community OTA firmware"
+  default_prompt: "Use $codecraft-capabilities-ota to list my OTA releases and upgrade events, or to publish a firmware version with my approval, or to integrate device update checks."
