@@ -110,7 +110,7 @@ it does not install a Skill, push Git history or publish an artifact.
 ```sh
 codecraft maintenance test --path tests/skills/codecraft-development-recamera-pysdk
 codecraft maintenance test --path tests/skills/codecraft-development-recamera-2002-cpp
-codecraft maintenance test --path tests/tools/skill_packages/recamera
+cargo test --locked --package codecraft --test skill_reference
 codecraft maintenance generate --check
 codecraft validate --static
 ```

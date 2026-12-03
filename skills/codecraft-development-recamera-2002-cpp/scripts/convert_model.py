@@ -41,7 +41,7 @@ def discover_tools(root: Path | None, python: str) -> tuple[Path | None, list[st
     for base in candidates:
         tools_dir = base / "python" / "tools"
         if all((tools_dir / name).is_file() for name in TOOLS):
-            return tools_dir, problems
+            return tools_dir.resolve(), problems
         if base.is_dir():
             problems.append(f"{base}: missing python/tools/{TOOLS[0]}")
     problems.append("TPU-MLIR not found; set --tpu-mlir-root or TPU_MLIR_PATH")
@@ -169,10 +169,14 @@ def build_commands(args, recipe: dict, tools_dir: Path, out_dir: Path) -> list[l
     ]
     if (recipe.get("resize") or {}).get("mode") == "letterbox":
         transform.append("--keep_aspect_ratio")
+        if "pad_value" in recipe["resize"]:
+            transform += ["--pad_value", str(recipe["resize"]["pad_value"])]
     if recipe.get("output_names"):
         transform += ["--output_names", _join(recipe["output_names"])]
+    test_result = out_dir / f"{name}_top_outputs.npz"
     if args.sample:
-        transform += ["--test_input", str(Path(args.sample).resolve())]
+        transform += ["--test_input", str(Path(args.sample).resolve()),
+                      "--test_result", str(test_result)]
 
     commands = [transform]
     calib_table = None
@@ -181,7 +185,7 @@ def build_commands(args, recipe: dict, tools_dir: Path, out_dir: Path) -> list[l
         calibrate = [
             args.python, str(tools_dir / "run_calibration.py"),
             str(mlir),
-            "--dataset", str(Path(args.dataset).resolve()),
+            "--data_list", str(Path(args.dataset).resolve()),
             "--input_num", str(recipe.get("input_num", 100)),
             "-o", str(calib_table),
         ]
@@ -198,7 +202,8 @@ def build_commands(args, recipe: dict, tools_dir: Path, out_dir: Path) -> list[l
     if recipe.get("quantize_table"):
         deploy += ["--quantize_table", str((args.recipe.parent / recipe["quantize_table"]).resolve())]
     if args.sample:
-        deploy += ["--test_input", str(Path(args.sample).resolve())]
+        deploy += ["--test_input", str(Path(args.sample).resolve()),
+                   "--test_reference", str(test_result)]
     commands.append(deploy)
     return commands
 
@@ -247,6 +252,19 @@ def cmd_convert(args) -> int:
         return 2
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    if args.quant == "i8":
+        dataset = args.dataset.resolve()
+        rows = []
+        for line in dataset.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                rows.append(",".join(str((dataset.parent / entry.strip()).resolve())
+                                     for entry in line.split(",")))
+        if not rows:
+            print("ERROR: the calibration list contains no inputs", file=sys.stderr)
+            return 2
+        # TPU-MLIR reads list entries relative to its working directory.
+        args.dataset = out_dir / "calibration-inputs.txt"
+        args.dataset.write_text("\n".join(rows) + "\n", encoding="utf-8")
     commands = build_commands(args, recipe, tools_dir, out_dir)
     if args.dry_run:
         print("dry-run: no command was executed")
@@ -302,7 +320,7 @@ def cmd_convert(args) -> int:
             "task": args.task,
             "conversion": {
                 "onnx_sha256": report["onnx_sha256"],
-                "dataset": str(args.dataset) if args.dataset else "",
+                "dataset": str(dataset) if args.quant == "i8" else "",
                 "input_size": recipe["input_shape"][-2:],
                 "layout": recipe["input_layout"],
             },

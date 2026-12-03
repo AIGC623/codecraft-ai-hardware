@@ -47,11 +47,19 @@ def test_convert_dry_run_builds_plan(tmp_path):
     plan = json.loads((out / "conversion-plan.json").read_text())
     assert len(plan["commands"]) == 3
     transform = " ".join(plan["commands"][0])
+    assert "--data_list" in plan["commands"][1] and "--dataset" not in plan["commands"][1]
+    assert (out / "calibration-inputs.txt").read_text().strip() == str(tmp_path / "a.jpg")
     assert "--keep_aspect_ratio" in transform
+    assert "--pad_value 114" in transform
     assert "--scale 0.0039215686" in transform
     deploy = " ".join(plan["commands"][2])
     assert "--quantize INT8" in deploy
     assert "--chip cv181x" in deploy
+    args = convert_model.argparse.Namespace(quant="i8", onnx=onnx, dataset=calib, chip="cv181x",
+                                            sample=tmp_path / "held.jpg", python="python", recipe=_recipe(tmp_path))
+    transform, _, deploy = convert_model.build_commands(args, json.loads(args.recipe.read_text()), root, out)
+    reference = transform[transform.index("--test_result") + 1]
+    assert deploy[deploy.index("--test_reference") + 1] == reference
 
 
 def test_convert_fp_skips_calibration(tmp_path):

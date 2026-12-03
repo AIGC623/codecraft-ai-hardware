@@ -38,7 +38,7 @@ The output is always `dist/<binary>` + `dist/build-report.json`.
 `configs/toolchain.lock.json` records the verified minimum GCC version (currently 10.2.0, Xuantie-900 V2.6.1)
 and the search order. `build_demo.py` compares against the actual version:
 
-- Default: prints `ERROR` when below the minimum, but continues the build anyway (convenient for older environments).
+- Default: prints `ERROR` when below the minimum or outside the verified compiler pattern, but continues the build anyway (convenient for older environments).
 - `--strict-toolchain`: returns 2 immediately; recommended for CI/releases.
 
 `build-report.json` records a `toolchain_lock` field: the resolved path, the first line of the actual `--version`

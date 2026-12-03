@@ -41,38 +41,45 @@ TOOLCHAIN_LOCK = "toolchain.lock.json"
 def check_toolchain_lock(toolchain_bin: Path | None) -> tuple[list[str], list[str], dict]:
     """Compare the resolved toolchain with configs/toolchain.lock.json.
 
-    Returns (warnings, errors, report). A missing lock or toolchain is a
-    warning: the build still records the real compiler version and hashes.
+    Returns (warnings, errors, report). An unverifiable compiler is rejected in
+    strict mode. Non-strict builds still record the compiler identity.
     """
     lock = load_lock(TOOLCHAIN_LOCK, SKILL_ROOT)
     report: dict = {"lock": TOOLCHAIN_LOCK, "present": bool(lock)}
     warnings: list[str] = []
     errors: list[str] = []
     if not lock:
-        warnings.append(f"{TOOLCHAIN_LOCK} not found; toolchain version is not pinned")
+        errors.append(f"{TOOLCHAIN_LOCK} not found; toolchain version is not pinned")
         return warnings, errors, report
     if toolchain_bin is None:
-        warnings.append("toolchain not resolved; skip lock comparison")
+        errors.append("toolchain not resolved; cannot verify lock")
         return warnings, errors, report
 
     version = ""
+    gcc_version = ""
     for name in ("riscv64-unknown-linux-musl-gcc", "riscv64-linux-musl-gcc"):
         candidate = toolchain_bin / name
         if candidate.is_file():
             proc = subprocess.run([str(candidate), "--version"], capture_output=True, text=True)
             version = proc.stdout.splitlines()[0] if proc.stdout else ""
+            numeric = subprocess.run([str(candidate), "-dumpfullversion", "-dumpversion"],
+                                     capture_output=True, text=True)
+            if numeric.returncode == 0:
+                gcc_version = numeric.stdout.strip()
             break
-    report.update({"resolved_bin": str(toolchain_bin), "compiler_version": version})
+    report.update({"resolved_bin": str(toolchain_bin), "compiler_version": version, "gcc_version": gcc_version})
 
     minimum = lock.get("minimum_gcc")
-    if minimum and version:
-        got = semver_tuple(version)
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", gcc_version):
+        errors.append("cannot determine the GCC version for toolchain lock verification")
+    elif minimum:
+        got = semver_tuple(gcc_version)
         want = semver_tuple(minimum)
         if got and want and got[:len(want)] < want:
             errors.append(f"toolchain gcc {version!r} is older than lock minimum {minimum!r}")
     expected = lock.get("verified_gcc_pattern")
     if expected and version and not re.search(expected, version):
-        warnings.append(f"toolchain gcc {version!r} does not match verified pattern {expected!r}")
+        errors.append(f"toolchain gcc {version!r} does not match verified pattern {expected!r}")
     return warnings, errors, report
 
 

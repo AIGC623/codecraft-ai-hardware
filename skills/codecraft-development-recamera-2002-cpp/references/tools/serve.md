@@ -83,6 +83,7 @@ and lets `deploy_demo.py` auto-inject `--peer` via the `LIVE_PEER` environment v
 --udp-port N          default 5000
 --control-port N      default 5001
 --token TOKEN         recommended/auto-generated for non-local binds
+--allow-service-stop  authorize viewer start/restart to stop declared device services
 --allow-actions       allow /api/actions to call deploy_demo.py (the fixed UI exposes no buttons)
 --session-dir DIR     default <demo-dir>/eval/live/<timestamp>
 --record-video        additionally save the raw H.264 stream (~1 MB/s)

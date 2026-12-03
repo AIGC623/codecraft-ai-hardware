@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 import tarfile
 import tempfile
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from demo_lib import (  # noqa: E402
     SKILL_ROOT,
+    find_manifest,
     load_contracts,
     load_manifest,
     new_report,
@@ -33,16 +35,35 @@ from demo_lib import (  # noqa: E402
     write_report,
 )
 from devkit.artifacts import deterministic_tar  # noqa: E402
+from devkit.contracts import SECRET_ERROR_RE  # noqa: E402
 
 
 def build_file_list(demo_dir: Path, manifest: dict) -> list[tuple[Path, str]]:
-    binary_rel = None
-    if manifest.get("build", {}).get("kind") in ("cpp", "cmake", "prebuilt"):
-        binary_rel = f"dist/{manifest['build']['binary']}"
+    binary_rel = f"dist/{manifest['build']['binary']}"
     files = package_files(demo_dir, manifest, binary_rel)
     report = demo_dir / "dist" / "build-report.json"
+    if report.is_symlink() or report.parent.is_symlink():
+        raise ValueError("build report must stay inside the workspace")
     if report.is_file():
         files.append((report, "build-report.json"))
+    if not any(name == "demo.json" for _, name in files):
+        manifest_path = find_manifest(demo_dir)
+        if manifest_path.is_symlink():
+            raise ValueError("manifest must stay inside the workspace")
+        files.append((manifest_path, "demo.json"))
+    # Inspect the selected bytes even when they came from a model/fixture
+    # directory or have a custom extension that workspace text scans omit.
+    for source, name in files:
+        with source.open("rb") as stream:
+            head = stream.read(8192)
+            if b"\0" in head:
+                continue
+            stream.seek(0)
+            for line in stream:
+                text = line.decode("utf-8", errors="ignore")
+                for pattern, label in SECRET_ERROR_RE:
+                    if pattern.search(text):
+                        raise ValueError(f"{name}: {label}")
     return files
 
 
@@ -50,8 +71,10 @@ def write_checksums(files: list[tuple[Path, str]]) -> Path:
     lines = []
     for source, rel in sorted(files, key=lambda item: item[1]):
         lines.append(f"{sha256_file(source)}  {rel}")
-    tmp = Path(tempfile.mkstemp(prefix="files-", suffix=".sha256")[1])
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    fd, name = tempfile.mkstemp(prefix="files-", suffix=".sha256")
+    tmp = Path(name)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write("\n".join(lines) + "\n")
     return tmp
 
 
@@ -111,15 +134,16 @@ def main(argv: list[str] | None = None) -> int:
     if not result.ok:
         return 1
 
-    kind = manifest.get("build", {}).get("kind")
     binary = demo_dir / "dist" / str(manifest.get("build", {}).get("binary", ""))
-    if kind in ("cpp", "cmake", "prebuilt") and not binary.is_file():
+    if not binary.is_file():
         print(f"ERROR: built artifact missing: {binary} (run build_demo.py first)", file=sys.stderr)
         return 2
 
-    files = build_file_list(demo_dir, manifest)
-    if not any(rel == "demo.json" for _, rel in files):
-        files.append((demo_dir / "demo.json", "demo.json"))
+    try:
+        files = build_file_list(demo_dir, manifest)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     checksums = write_checksums(files)
     files.append((checksums, "files.sha256"))
 

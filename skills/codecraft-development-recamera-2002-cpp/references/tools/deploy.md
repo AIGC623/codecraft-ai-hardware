@@ -25,6 +25,9 @@ Collects hostname/kernel/arch, OS, uptime, MAC, storage, tools, paths, init serv
 processes, and the `.cvimodel` inventory, and compares them against `configs/device-contract.json`. Any error exits 1;
 SSH failure exits 2.
 
+Upload, install, start and restart check the device contract over the same SSH
+connection settings before writing. Stop and clean remain available for recovery.
+
 ## Deployment actions
 
 ```bash
@@ -96,6 +99,10 @@ and the tail of the kernel log; outputs findings and hints.
 - `2`: arguments, SSH, input files, or other prerequisites failed.
 
 ## Evidence limits
+
+Background runs record the boot ID, process start time and executable identity. Stop and verify require the active process to match that record. An older demo with only a numeric PID has no verifiable identity. After confirming that the older process has ended, use start to create a fresh identity record.
+
+Foreground runs record their exit code beside the run log. Start the demo again to verify a foreground install that predates exit records.
 
 Passing `verify` only proves the process started and the stdout markers matched; **it does not prove the task is correct**.
 Accuracy must go through the `task-quality` stage of `evaluate_demo.py`.

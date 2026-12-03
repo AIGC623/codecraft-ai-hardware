@@ -36,7 +36,8 @@ The schema is in `schemas/recipe.schema.json`.
 ```
 
 - `mean`/`std` must be in the **model's channel order**. `std` is converted into TPU-MLIR's `--scale`.
-- When `resize.mode=letterbox`, `--keep_aspect_ratio` is added.
+- Letterbox conversion forwards the configured pad value and preserves aspect ratio.
+- INT8 calibration uses the input-list file via TPU-MLIR’s `--data_list` option. List relative sample paths from the directory containing `calibration.txt`.
 - `quantize_table` may be a path relative to the recipe; it is used for hybrid quantization of pose/seg models.
 
 ## Pipeline

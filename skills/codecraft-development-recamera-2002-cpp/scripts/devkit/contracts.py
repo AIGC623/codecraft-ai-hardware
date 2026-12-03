@@ -33,11 +33,11 @@ VALID_SMOKE_KINDS = ("host-logic", "mock", "none")
 # documentation legitimately mentions variable names such as password_env.
 SECRET_ERROR_RE = [
     (re.compile(r"sshpass\s+-p\s+['\"]?\S+"), "literal sshpass password"),
-    (re.compile(r"BEGIN (?:RSA|OPENSSH|EC|DSA) PRIVATE KEY"), "private key material"),
+    (re.compile(r"BEGIN (?:(?:RSA|OPENSSH|EC|DSA|ENCRYPTED) )?PRIVATE KEY"), "private key material"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), "GitHub token"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "API key"),
     (re.compile(
-        r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*['\"][^'\"]{3,}['\"]"),
+        r"(?i)\b(?:password|passwd|pwd)[\'\"]?\s*[:=]\s*['\"][^'\"]{3,}['\"]"),
      "literal password assignment"),
     # Chinese "password" (mima) / "passphrase" (kouling) spelled with \uXXXX
     # escapes so this file stays ASCII while the detection behaviour is kept.
@@ -292,6 +292,11 @@ def validate_manifest(
     if not isinstance(build, dict):
         result.error("build must be an object")
         build = {}
+    binary = build.get("binary", "")
+    if not binary or binary in {".", ".."} or re.search(r"[/\\\x00-\x1f]", binary):
+        result.error("build.binary must be a single portable file name")
+    if re.search(r"[/\\\x00-\x1f]", manifest["version"]):
+        result.error("version must be a single portable file name component")
     kind = build.get("kind")
     if kind not in VALID_BUILD_KINDS:
         result.error(f"build.kind must be one of {VALID_BUILD_KINDS}")
@@ -481,7 +486,7 @@ def validate_manifest(
             "ok": True,
             "detail": f"{dist_binary} {human_size(dist_binary.stat().st_size)} sha256={sha256_file(dist_binary)}",
         })
-    elif mode in ("deliver", "publish") and kind in ("cpp", "cmake", "prebuilt"):
+    elif mode in ("deliver", "publish") and kind in VALID_BUILD_KINDS:
         result.warn(f"built artifact not found: {dist_binary} (run build_demo.py first)")
 
     result.unverified.extend([

@@ -11,7 +11,7 @@ python3 scripts/package_demo.py --demo-dir <dir> --out /tmp/dist
 ## Prerequisites
 
 - The `deliver` tier of `validate_demo.py` (the `publish` tier is stricter) must pass.
-- `cpp`/`cmake`/`prebuilt` must go through `build_demo.py` first; the archive includes `dist/<binary>`.
+- All build kinds must go through `build_demo.py` first; the archive includes `dist/<binary>`.
 
 ## Archive contents
 
@@ -27,7 +27,12 @@ python3 scripts/package_demo.py --demo-dir <dir> --out /tmp/dist
 └── files.sha256
 ```
 
-Excluded: other `dist/` contents, `build/`, `eval/baseline`, `eval/recamera`, `.git`, caches.
+The package selects source, header and library inputs from declared build directories. It also includes the declared model,
+runtime files, smoke script and fixtures, and evaluation input, labels and
+reference files. Declare additional handoff assets in `package.files` as
+workspace-relative file paths. A source directory of `.` includes source and
+build-script files. Private files, hidden paths, build caches and other
+workspace contents are excluded. Declared private files and symlinks fail the package check.
 
 ## Determinism
 

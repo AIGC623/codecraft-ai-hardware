@@ -40,7 +40,7 @@ address on that subnet (the port and token stay the same; `--bind 0.0.0.0` is re
 2. Offline: `validate_demo` → `build_demo` if needed → `smoke_demo` (skippable).
 3. Starts `serve_demo.py` in the background on the host (detached; it keeps running after the terminal exits).
 4. Computes the host address the device should send back to (the NIC matching `--host`) and injects it via `LIVE_PEER`.
-5. `probe_device` → `deploy_demo install --replace` → `deploy_demo start` (including that authorization only when
+5. A failed device probe stops deployment before any installation. On success, `probe_device` → `deploy_demo install --replace` → `deploy_demo start` (including that authorization only when
    `--allow-service-stop` is passed explicitly).
 6. Waits for `/api/health`, then waits for the first video frame (`--wait` seconds).
 7. Writes `dist/live/server.json` and `dist/live/launch.json`, prints the URL, and exits.

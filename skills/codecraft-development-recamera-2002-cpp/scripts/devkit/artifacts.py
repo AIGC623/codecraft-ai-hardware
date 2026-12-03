@@ -108,22 +108,76 @@ def package_files(demo_dir: Path, manifest: dict, binary_rel: str | None) -> lis
     Sources are included so the archive doubles as a developer handoff. Build
     outputs, evaluation results, caches and VCS data are excluded.
     """
-    demo_dir = Path(demo_dir)
-    skip_parts = {".git", "dist", "build", "__pycache__", ".pytest_cache"}
-    files: list[tuple[Path, str]] = []
-    for path in sorted(demo_dir.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(demo_dir)
-        if any(part in skip_parts for part in rel.parts):
-            continue
-        # Keep provenance and reference code; drop baseline/device outputs.
-        if rel.parts[0] == "eval" and not (len(rel.parts) > 1
-                                           and rel.parts[1] in ("input", "labels", "reference")):
-            continue
-        files.append((path, rel.as_posix()))
-    if binary_rel:
-        binary = demo_dir / binary_rel
-        if binary.is_file() and not any(rel == Path(binary_rel).as_posix() for _, rel in files):
-            files.append((binary, Path(binary_rel).as_posix()))
-    return files
+    root = Path(demo_dir).resolve()
+    build = manifest.get("build", {})
+    default_source = "." if build.get("kind") in ("cpp", "cmake") else "src"
+    source_dir = Path(build.get("source_dir", default_source))
+    smoke = manifest.get("smoke") or {}
+    model = manifest.get("model") or {}
+    files: dict[str, Path] = {}
+    source_suffixes = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc",
+                       ".s", ".ld", ".cmake", ".mk", ".py", ".sh", ".inl", ".tcc", ".in"}
+    reserved = {"files.sha256", "build-report.json"}
+    ignored = {"build", "dist", "__pycache__"}
+
+    def relative(path: Path) -> Path:
+        if path.is_absolute():
+            raise ValueError(f"absolute package path: {path}")
+        source = root / path
+        normal = Path(os.path.normpath(source))
+        if not normal.is_relative_to(root) or source.resolve() != normal:
+            raise ValueError(f"package path escapes the workspace or uses a symlink: {path}")
+        return normal.relative_to(root)
+
+    def collect(path: Path, *, declared: bool = False) -> None:
+        rel = relative(path)
+        name = rel.name.lower()
+        private = (any(part.startswith(".") for part in rel.parts)
+                   or name in {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+                   or rel.suffix.lower() in {".pem", ".key", ".p12", ".pfx"})
+        if private or rel.as_posix() in reserved:
+            if declared:
+                raise ValueError(f"private or reserved package file: {rel}")
+            return
+        src = root / rel
+        if not src.is_file():
+            raise ValueError(f"declared package file is missing: {rel}")
+        files[rel.as_posix()] = src
+
+    for name in ("demo.json", "README.md", "LICENSE", "NOTICE", "LIVE.md", "smoke.sh", "build.sh"):
+        if (root / name).is_file():
+            collect(Path(name))
+
+    source_trees = {source_dir, Path("src"), *(source_dir / path for path in build.get("include_dirs", []))}
+    library_trees = {source_dir / path for path in build.get("lib_dirs", [])}
+    evidence_trees = {Path("eval/input"), Path("eval/labels"), Path("eval/reference")}
+    for tree in source_trees | library_trees | evidence_trees:
+        directory = relative(tree)
+        for item in (root / directory).rglob("*"):
+            rel = item.relative_to(root)
+            if any(part in ignored or part.startswith(".") for part in rel.parts):
+                continue
+            if rel.parts[0] == "eval" and tree not in evidence_trees:
+                continue
+            is_source = rel.suffix.lower() in source_suffixes or rel.name in {"CMakeLists.txt", "Makefile"}
+            is_library = rel.suffix.lower() in {".a", ".o", ".so"} or ".so." in rel.name
+            if tree not in evidence_trees and not (is_source or (tree in library_trees and is_library)):
+                continue
+            if item.is_symlink():
+                raise ValueError(f"package source is a symlink: {rel}")
+            if item.is_file():
+                collect(rel)
+
+    declared = [source_dir / path for path in build.get("sources", [])]
+    declared += [Path(path) for path in (*manifest.get("runtime", {}).get("files", []),
+                                        *smoke.get("fixtures", []), *manifest.get("package", {}).get("files", []))]
+    for path in (build.get("artifact"), build.get("script"), model.get("file"), binary_rel):
+        if path:
+            declared.append(Path(path))
+    for argument in smoke.get("command", []):
+        path = Path(argument)
+        if not path.is_absolute() and (root / path).is_file():
+            declared.append(path)
+    for path in declared:
+        collect(path, declared=True)
+    return [(source, name) for name, source in sorted(files.items())]

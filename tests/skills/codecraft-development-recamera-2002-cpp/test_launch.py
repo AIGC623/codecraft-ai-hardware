@@ -229,23 +229,19 @@ def test_launch_state_surfaces_ingest_error(tmp_path):
     assert any("udp bind" in warning for warning in result["warnings"])
 
 
-def test_specific_bind_is_probed_on_that_address(tmp_path, capsys):
+def test_specific_bind_is_probed_on_that_address(tmp_path, monkeypatch):
+    # The network address itself need not be assigned on this host.
+    # Other launcher integration cases cover a real loopback HTTP service.
     demo = make_demo(tmp_path)
-    http_port = free_port()
-    udp_port = free_port(socket.SOCK_DGRAM)
-    control_port = free_port(socket.SOCK_DGRAM)
-    args = [
-        "--demo-dir", str(demo), "--bind", "127.0.0.2",
-        "--http-port", str(http_port), "--udp-port", str(udp_port),
-        "--control-port", str(control_port), "--token", "tok",
-        "--no-deploy", "--no-build", "--no-smoke", "--no-validate",
-        "--no-actions", "--wait", "1",
-    ]
-    try:
-        assert launch_demo.main(args) == 0
-        assert launch_demo._health(http_port, "127.0.0.2")
-    finally:
-        launch_demo.main(["--demo-dir", str(demo), "--stop"])
+    args = launch_demo.parse_args(["--demo-dir", str(demo), "--bind", "127.0.0.2"])
+    args.udp_port, args.control_port = 5000, 5001
+    monkeypatch.setattr(launch_demo.subprocess, "Popen", lambda *a, **kw: argparse.Namespace(pid=123))
+    hosts = []
+    monkeypatch.setattr(launch_demo, "_wait_health",
+                        lambda port, timeout, host: hosts.append(host) or True)
+    pid, warnings = launch_demo._start_server(demo, args, port=8090, token="tok", session_dir=tmp_path)
+    assert pid == 123 and not warnings
+    assert hosts == ["127.0.0.2"]
 
 
 def test_launch_state_degrades_when_perf_gate_fails(tmp_path):
@@ -313,3 +309,34 @@ def test_deploy_passes_service_stop_when_authorized(tmp_path, monkeypatch):
     assert ok, warnings
     start = [cmd for cmd in calls if "start" in cmd][0]
     assert "--allow-service-stop" in start
+
+
+def test_failed_probe_prevents_install(tmp_path, monkeypatch):
+    args = launch_demo.parse_args(["--demo-dir", str(tmp_path)])
+    calls = []
+    monkeypatch.setattr(launch_demo, "_run", lambda cmd, **kwargs: calls.append(cmd) or (1, "", "wrong arch"))
+    ok, warnings = launch_demo._deploy(tmp_path, args, "127.0.0.1")
+    assert not ok and "wrong arch" in warnings[0]
+    assert len(calls) == 1 and calls[0][1].endswith("probe_device.py")
+
+
+def test_viewer_service_stop_is_separate_from_actions(tmp_path, monkeypatch):
+    import serve_demo
+    for authorized in [False, True]:
+        options = ["--demo-dir", str(tmp_path), "--allow-actions"]
+        if authorized:
+            options.append("--allow-service-stop")
+        args = launch_demo.parse_args(options)
+        args.udp_port, args.control_port = 5000, 5001
+        cmd = launch_demo._server_command(tmp_path, args, port=8090, token="tok",
+                                          session_dir=tmp_path, allow_actions=True)
+        config = serve_demo.parse_args(cmd[2:])
+        monkeypatch.setattr(serve_demo.shutil, "which", lambda name: name)
+        monkeypatch.setattr(serve_demo, "_local_ip_for", lambda host: "127.0.0.1")
+        calls = []
+        def run(command, **kwargs):
+            calls.append(command)
+            return argparse.Namespace(returncode=0, stdout="", stderr="")
+        monkeypatch.setattr(serve_demo.subprocess, "run", run)
+        assert serve_demo.run_action(config, "start")["ok"]
+        assert ("--allow-service-stop" in calls[0]) is authorized

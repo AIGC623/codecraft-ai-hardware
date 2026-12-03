@@ -990,7 +990,7 @@ def run_action(config: argparse.Namespace, action: str) -> dict[str, Any]:
                "--action", action]
         if action in ("install", "restart"):
             cmd.append("--replace")
-        if action in ("start", "restart"):
+        if action in ("start", "restart") and config.allow_service_stop:
             cmd.append("--allow-service-stop")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
@@ -1273,6 +1273,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--udp-port", type=int, default=DEFAULT_VIDEO_PORT)
     parser.add_argument("--control-port", type=int, default=DEFAULT_CONTROL_PORT)
     parser.add_argument("--token", default="", help="require this token for API access")
+    parser.add_argument("--allow-service-stop", action="store_true",
+                        help="allow viewer starts to stop the demo's declared device services")
     parser.add_argument("--allow-actions", action="store_true",
                         help="allow the UI to run deploy_demo.py (needs ssh in PATH)")
     parser.add_argument("--session-dir", type=Path, help="override the session output directory")

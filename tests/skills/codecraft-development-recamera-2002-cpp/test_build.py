@@ -33,3 +33,15 @@ def test_prebuilt_copies_to_binary(tmp_path, base_manifest):
     out = build_demo.build_prebuilt(demo, manifest)
     assert out == demo / "dist" / "tool"
     assert out.read_bytes() == (demo / "assets" / "tool.riscv").read_bytes()
+
+def test_target_digits_do_not_hide_an_old_gcc(tmp_path, monkeypatch):
+    compiler = tmp_path / "riscv64-unknown-linux-musl-gcc"
+    compiler.touch()
+    from types import SimpleNamespace
+    def version(command, **kwargs):
+        output = "9.3.0" if "-dumpfullversion" in command else "riscv64-unknown-linux-musl-gcc (GCC) 9.3.0"
+        return SimpleNamespace(stdout=output, returncode=0)
+    monkeypatch.setattr(build_demo.subprocess, "run", version)
+    _, errors, report = build_demo.check_toolchain_lock(tmp_path)
+    assert report["gcc_version"] == "9.3.0"
+    assert any("older than" in error for error in errors)

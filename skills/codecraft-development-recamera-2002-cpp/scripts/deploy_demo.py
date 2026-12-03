@@ -12,11 +12,12 @@ import argparse
 import os
 import shlex
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from demo_lib import (  # noqa: E402
+    NAME_RE,
     SSH,
     SSHError,
     STAGES,
@@ -30,8 +31,33 @@ from demo_lib import (  # noqa: E402
 )
 
 
+# UTC suffix produced by now_iso() after removing colons and hyphens.
+STAMP_GLOB = "[0-9]" * 8 + "T" + "[0-9]" * 6 + "Z"
+
+
 def q(value: str | Path) -> str:
     return shlex.quote(str(value))
+
+
+def process_identity_shell(executable: str, pidfile: str, proc_root: str = "/proc") -> str:
+    """Read this boot's exact process generation, restricted to the installed ELF."""
+    return (f"expected_exe={q(executable)}; pidfile={q(pidfile)}; proc_root={q(proc_root)}; " +
+            r"""
+current_identity() {
+    case "$pid" in ''|*[!0-9]*|0|1) return 1;; esac
+    actual=$(readlink "$proc_root/$pid/exe") && [ "$actual" = "$expected_exe" ] || return 1
+    boot=$(cat "$proc_root/sys/kernel/random/boot_id") && [ -n "$boot" ] || return 1
+    # The comm field can contain spaces or parentheses. Field 20 after it is starttime.
+    ticks=$(sed 's/^.*) //' "$proc_root/$pid/stat" | awk '{print $20}')
+    case "$ticks" in ''|*[!0-9]*) return 1;; esac
+    printf '%s %s %s\n' "$pid" "$boot" "$ticks"
+}
+same_run() {
+    pid=$(cat "$pidfile" 2>/dev/null) || return 1
+    recorded=$(cat "$pidfile.identity" 2>/dev/null) || return 1
+    current=$(current_identity) && [ "$recorded" = "$current" ]
+}
+""")
 
 
 class Deployment:
@@ -40,14 +66,17 @@ class Deployment:
         self.manifest = manifest
         self.demo_dir = demo_dir
         self.name = manifest["name"]
+        if not NAME_RE.fullmatch(self.name):
+            raise ValueError("invalid deployment name")
         self.runtime = manifest.get("runtime", {})
         self.device_contract, _ = load_contracts()
         self.profile = self.device_contract["devices"][manifest["device"]["model"]]
-        self.remote_dir = args.remote_dir or f"{self.profile['paths']['demo_root']}/{self.name}"
+        demo_root = PurePosixPath(self.profile["paths"]["demo_root"])
+        target = PurePosixPath(args.remote_dir or demo_root / self.name)
+        if ".." in target.parts or demo_root not in target.parents:
+            raise ValueError(f"remote_dir must be a child of {demo_root}: {target}")
+        self.remote_dir = str(target)
         self.stage_root = self.profile["paths"]["staging_root"]
-        demo_root = self.profile["paths"]["demo_root"].rstrip("/") + "/"
-        if not self.remote_dir.startswith(demo_root):
-            raise ValueError(f"remote_dir must stay under {demo_root}: {self.remote_dir}")
         self.ssh = SSH(
             args.host, args.user, args.port,
             None if args.no_password else args.password_env,
@@ -65,6 +94,25 @@ class Deployment:
         remote, stdin = remote_sudo_command(command, self.password)
         return self.ssh.run(remote, timeout=timeout, stdin=stdin)
 
+    def check_device(self) -> None:
+        from probe_device import PROBE, check_contract, parse_probe
+        probe = self.ssh.run(PROBE, timeout=45)
+        if not probe.ok:
+            raise SSHError(f"device probe failed: {probe.stderr}")
+        checks, _ = check_contract(parse_probe(probe.stdout), self.device_contract, None)
+        self.checks.extend(checks)
+        failed = [check["detail"] for check in checks if not check["ok"] and check["severity"] == "error"]
+        if failed:
+            raise SSHError("device probe failed: " + ", ".join(failed))
+
+    def check_remote_path(self) -> None:
+        # A valid lexical path can still pass through a symlink on the device.
+        target = PurePosixPath(self.remote_dir)
+        paths = [*target.parents, target, PurePosixPath(self.stage_root)]
+        guard = " && ".join(f"[ ! -L {q(path)} ]" for path in paths)
+        if not self.ssh.run(guard, timeout=30).ok:
+            raise SSHError("cannot verify a symlink-free deployment directory")
+
     def local_files(self) -> list[tuple[Path, str]]:
         build = self.manifest["build"]
         binary = self.demo_dir / "dist" / build["binary"]
@@ -81,6 +129,11 @@ class Deployment:
         seen: set[str] = set()
         unique: list[tuple[Path, str]] = []
         for src, dst in pairs:
+            rel_path = PurePosixPath(dst)
+            if rel_path.is_absolute() or ".." in rel_path.parts or not rel_path.parts:
+                raise ValueError(f"deployment file must stay inside the demo: {dst}")
+            if not src.resolve().is_relative_to(self.demo_dir.resolve()):
+                raise ValueError(f"deployment file resolves outside the demo: {dst}")
             if dst in seen:
                 continue
             if not src.is_file():
@@ -96,7 +149,7 @@ class Deployment:
             return {}
         hashes: dict[str, str] = {}
         for line in result.stdout.splitlines():
-            parts = line.split()
+            parts = line.split(maxsplit=1)
             if len(parts) == 2:
                 hashes[parts[1].lstrip("*")] = parts[0]
         return hashes
@@ -182,7 +235,7 @@ class Deployment:
             raise SSHError(f"installed SHA-256 mismatch: {mismatched}")
         if self.manifest.get("live"):
             # Keep one rollback slot; repeated live launches must not fill /userdata.
-            prune = (f"ls -dt {q(self.remote_dir)}.bak-* 2>/dev/null | tail -n +2 | "
+            prune = (f"ls -dt {q(self.remote_dir)}.bak-{STAMP_GLOB} 2>/dev/null | tail -n +2 | "
                      f"while read d; do rm -rf \"$d\"; done")
             self.ssh.run(prune, timeout=60)
         return self.remote_dir
@@ -210,12 +263,24 @@ class Deployment:
                     runtime_args += [flag, value]
         args = " ".join(q(a) for a in runtime_args)
         env = self._env_string()
-        inner = f"cd {q(self.remote_dir)} && "
+        inner = f"cd {q(self.remote_dir)} || exit 1; "
         if background:
-            inner += (f"setsid env {env} {q(exe)} {args} > {q(log)} 2>&1 < /dev/null & "
-                      f"echo $! > {q(pidfile)}")
+            inner += process_identity_shell(exe, pidfile)
+            inner += (f"setsid env {env} {q(exe)} {args} > {q(log)} 2>&1 < /dev/null & " +
+                      r"""
+pid=$!
+for attempt in 1 2 3; do
+    identity=$(current_identity 2>/dev/null) && break
+    sleep 1
+done
+[ -n "$identity" ] || exit 1
+printf '%s\n' "$identity" > "$pidfile.identity.$pid" &&
+    mv "$pidfile.identity.$pid" "$pidfile.identity" &&
+    printf '%s\n' "$pid" > "$pidfile.$pid" && mv "$pidfile.$pid" "$pidfile"
+""")
         else:
-            inner += f"env {env} {q(exe)} {args} > {q(log)} 2>&1"
+            inner += (f"{{ env {env} {q(exe)} {args} > {q(log)} 2>&1; rc=$?; "
+                      f"echo \"$rc\" > {q(log + '.exit')}; exit \"$rc\"; }}")
         if self.runtime.get("sudo", False):
             return remote_sudo_command(inner, self.password)
         return inner, None
@@ -241,7 +306,7 @@ class Deployment:
             if self.runtime.get("sudo", False):
                 # The sudo child creates root-owned logs; make them readable/collectable.
                 self.sudo(f"chmod 644 {q(log)} {q(pidfile)} 2>/dev/null || true", timeout=30)
-            self.add_check("run.command", result.ok or not long_running,
+            self.add_check("run.command", result.ok,
                            f"run rc={result.returncode}", severity="error" if not long_running else "warn")
             if long_running:
                 import time
@@ -251,13 +316,17 @@ class Deployment:
                 if not alive:
                     self._restore_services_after_failure(services_stopped)
                 log_tail = self.tail_log(log)
-                return {"ok": alive, "background": True, "pidfile": pidfile, "log": log,
+                markers_ok = all(marker in log_tail for marker in self.runtime.get("expect_stdout", []))
+                return {"ok": result.ok and alive, "run_verified": result.ok and alive and markers_ok,
+                        "background": True, "pidfile": pidfile, "log": log,
                         "stdout": log_tail, "returncode": result.returncode}
             if not result.ok:
                 self._restore_services_after_failure(services_stopped)
             log_tail = self.tail_log(log) if log else ""
             stdout = log_tail or result.stdout
-            return {"ok": result.ok, "background": False, "returncode": result.returncode,
+            markers_ok = all(marker in stdout for marker in self.runtime.get("expect_stdout", []))
+            return {"ok": result.ok, "run_verified": result.ok and markers_ok,
+                    "background": False, "returncode": result.returncode,
                     "stdout": stdout, "stderr": result.stderr, "log": log}
         except Exception:
             self._restore_services_after_failure(services_stopped)
@@ -275,8 +344,8 @@ class Deployment:
 
     def pid_alive(self, pidfile: str | None = None) -> bool:
         pidfile = pidfile or f"{self.remote_dir}/run.pid"
-        command = (f"if [ -s {q(pidfile)} ]; then pid=$(cat {q(pidfile)}); "
-                   f"kill -0 \"$pid\" 2>/dev/null && echo alive || echo dead; else echo missing; fi")
+        exe = self.remote_dir + "/" + self.runtime["executable"]
+        command = process_identity_shell(exe, pidfile) + "same_run && echo alive || echo dead"
         if self.runtime.get("sudo", False):
             result = self.sudo(command, timeout=30)
         else:
@@ -285,13 +354,22 @@ class Deployment:
 
     def stop(self) -> dict:
         pidfile = f"{self.remote_dir}/run.pid"
-        command = (f"if [ -s {q(pidfile)} ]; then pid=$(cat {q(pidfile)}); "
-                   f"kill \"$pid\" 2>/dev/null; sleep 1; kill -0 \"$pid\" 2>/dev/null && echo alive || echo stopped; "
-                   f"rm -f {q(pidfile)}; else echo missing; fi")
+        exe = self.remote_dir + "/" + self.runtime["executable"]
+        command = process_identity_shell(exe, pidfile) + r"""
+if [ ! -s "$pidfile" ]; then
+    echo missing
+elif same_run; then
+    kill "$pid" || exit 1
+    sleep 1
+    if same_run; then echo alive; else rm -f "$pidfile" "$pidfile.identity"; echo stopped; fi
+else
+    echo stale
+fi
+"""
         result = self.sudo(command, timeout=30) if self.runtime.get("sudo", False) else self.ssh.run(command, timeout=30)
         stopped = result.stdout.strip().endswith(("stopped", "missing"))
         self.add_check("stop", stopped, f"stop result: {result.stdout.strip() or result.stderr.strip()[:120]}")
-        if not self.args.no_restore and self.service_names():
+        if stopped and not self.args.no_restore and self.service_names():
             self.start_services()
         return {"ok": stopped, "stdout": result.stdout.strip()}
 
@@ -316,7 +394,16 @@ class Deployment:
         missing = [m for m in markers if m not in log_text]
         long_running = bool(self.runtime.get("long_running", False))
         markers_ok = not missing
-        passed = status["ok"] and (status["pid_alive"] if long_running else markers_ok)
+        run_ok = status["pid_alive"]
+        if not long_running:
+            log_path = status.get("log")
+            run_ok = False
+            if log_path:
+                command = f"cat {q(log_path + '.exit')}"
+                exit_status = self.sudo(command) if self.runtime.get("sudo") else self.ssh.run(command)
+                run_ok = exit_status.ok and exit_status.stdout.strip() == "0"
+            self.add_check("verify.exit", run_ok, "foreground run must have a successful exit record")
+        passed = status["ok"] and run_ok and markers_ok
         self.add_check("verify.markers", not missing, f"missing stdout markers: {missing}")
         live = self.manifest.get("live")
         if isinstance(live, dict) and not bool(live.get("implemented", False)):
@@ -353,8 +440,8 @@ class Deployment:
         if not self.args.yes:
             raise SSHError("clean removes the remote demo directory; pass --yes")
         result = self.ssh.run(
-            f"rm -rf {q(self.remote_dir)} {q(self.remote_dir)}.bak-* "
-            f"{q(self.stage_root)}/{q(self.name)}-*", timeout=30)
+            f"rm -rf {q(self.remote_dir)} {q(self.remote_dir)}.bak-{STAMP_GLOB} "
+            f"{q(self.stage_root)}/{q(self.name)}-{STAMP_GLOB}", timeout=30)
         self.add_check("clean", result.ok, f"removed {self.remote_dir} and staged uploads" if result.ok else result.stderr)
         return {"ok": result.ok}
 
@@ -394,9 +481,19 @@ def main(argv: list[str] | None = None) -> int:
         if not result.ok:
             return 1
 
-    deployment = Deployment(args, manifest, demo_dir)
+    try:
+        deployment = Deployment(args, manifest, demo_dir)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     payload: dict
     try:
+        if args.action == "restart" and deployment.service_names() and not args.allow_service_stop:
+            raise SSHError("restart requires --allow-service-stop for the declared device services")
+        if args.action in {"upload", "install", "start", "restart"}:
+            deployment.check_device()
+        if args.action in {"upload", "install", "start", "stop", "restart", "clean"}:
+            deployment.check_remote_path()
         if args.action == "upload":
             stage = deployment.upload()
             payload = {"ok": True, "stage": stage}
@@ -410,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "restart":
             args.no_restore = True
             stopped = deployment.stop()
-            payload = deployment.start()
+            payload = deployment.start() if stopped["ok"] else {"ok": False}
             payload["stop"] = stopped
         elif args.action == "status":
             payload = deployment.status()
@@ -422,15 +519,18 @@ def main(argv: list[str] | None = None) -> int:
             payload = deployment.clean()
         else:
             raise AssertionError(args.action)
-    except (SSHError, FileNotFoundError) as exc:
+    except (SSHError, FileNotFoundError, ValueError) as exc:
         payload = {"ok": False, "error": str(exc)}
         print(f"ERROR: {exc}", file=sys.stderr)
 
-    deploy_stage = {
-        "upload": "device-upload",
-        "install": "device-upload",
-        "verify": "device-run",
-    }.get(args.action, "device-run")
+    stages = {stage: {"status": "not_run"} for stage in STAGES}
+    if args.action in ("upload", "install"):
+        stages["device-upload"]["status"] = "passed" if payload.get("ok") else "failed"
+    elif args.action in ("start", "restart", "verify"):
+        verified = payload.get("run_verified", payload.get("ok"))
+        stages["device-run"]["status"] = "passed" if verified else "failed"
+        if args.action == "verify" and payload.get("files_ok"):
+            stages["device-upload"]["status"] = "passed"
     report = {
         "schema_version": 1,
         "kind": "demo-deploy",
@@ -443,14 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         "checks": deployment.checks,
         "payload": payload,
         "ok": bool(payload.get("ok")),
-        "stages": {
-            stage: {"status": (
-                ("passed" if payload.get("ok") else "failed") if stage == deploy_stage
-                else "passed" if stage == "device-upload" and args.action == "verify" and payload.get("ok")
-                else "not_run"
-            )}
-            for stage in STAGES
-        },
+        "stages": stages,
     }
     if args.report:
         write_json(args.report, report)

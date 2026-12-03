@@ -335,12 +335,12 @@ def _offline(demo_dir: Path, args: argparse.Namespace) -> tuple[bool, list[str]]
         if code == 2:
             warnings.append(f"smoke not run: {_tail(out, err)}")
         elif code != 0:
-            warnings.append(f"smoke failed: {_tail(out, err)}")
+            return False, [f"smoke failed: {_tail(out, err)}"]
     if args.package:
         code, out, err = _run([sys.executable, str(SCRIPTS / "package_demo.py"),
                                "--demo-dir", str(demo_dir)], timeout=300)
         if code != 0:
-            warnings.append(f"package failed: {_tail(out, err)}")
+            return False, warnings + [f"package failed: {_tail(out, err)}"]
     return True, warnings
 
 
@@ -361,7 +361,7 @@ def _deploy(demo_dir: Path, args: argparse.Namespace, peer: str) -> tuple[bool, 
     code, out, err = _run([sys.executable, str(SCRIPTS / "probe_device.py"),
                            "--host", host, "--report", str(probe)], env=env, timeout=120)
     if code != 0:
-        warnings.append(f"probe failed: {_tail(out, err)}")
+        return False, [f"probe failed: {_tail(out, err)}"]
     code, out, err = _run([sys.executable, str(SCRIPTS / "deploy_demo.py"),
                            "--demo-dir", str(demo_dir), "--host", host,
                            "--action", "install", "--replace"], env=env, timeout=900)
@@ -380,7 +380,7 @@ def _deploy(demo_dir: Path, args: argparse.Namespace, peer: str) -> tuple[bool, 
                                "--demo-dir", str(demo_dir), "--host", host,
                                "--action", "verify"], env=env, timeout=120)
         if code != 0:
-            warnings.append(f"verify failed: {_tail(out, err)}")
+            return False, [f"verify failed: {_tail(out, err)}"]
     return True, warnings
 
 
@@ -400,6 +400,8 @@ def _server_command(demo_dir: Path, args: argparse.Namespace, *, port: int,
     ]
     if allow_actions:
         cmd.append("--allow-actions")
+        if args.allow_service_stop:
+            cmd.append("--allow-service-stop")
     if args.record_video:
         cmd.append("--record-video")
     if args.open:
@@ -576,6 +578,8 @@ def _server_state_payload(
         "requested_udp_port": requested_udp,
         "requested_control_port": requested_control,
         "bind": args.bind,
+        "actions": args.actions,
+        "allow_service_stop": args.allow_service_stop,
         "token": token,
         "url": url,
         "local_url": local_url,
@@ -748,7 +752,9 @@ def main(argv: list[str] | None = None) -> int:
             host_mismatch = str(state.get("device_host") or "") != args.host
             bind_mismatch = str(state.get("bind") or "") != args.bind
             ports_mismatch = state_udp != want_udp or state_control != want_control
-            if not (token_mismatch or host_mismatch or bind_mismatch or ports_mismatch):
+            permissions_changed = (state.get("actions") != args.actions or
+                                   state.get("allow_service_stop") != args.allow_service_stop)
+            if not (token_mismatch or host_mismatch or bind_mismatch or ports_mismatch or permissions_changed):
                 url = str(state.get("url") or "")
                 if args.json:
                     print(json.dumps({
@@ -769,6 +775,8 @@ def main(argv: list[str] | None = None) -> int:
                     print("LIVE_STATUS=reused")
                 return 0
             reasons = []
+            if permissions_changed:
+                reasons.append("viewer action permissions changed")
             if ports_mismatch:
                 reasons.append(f"requested ports {state_udp}/{state_control} -> "
                                f"{want_udp}/{want_control}")

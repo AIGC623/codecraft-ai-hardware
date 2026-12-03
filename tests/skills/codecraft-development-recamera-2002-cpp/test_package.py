@@ -95,3 +95,43 @@ def test_package_publish_requires_readme(tmp_path):
     assert package_demo.main(["--demo-dir", str(demo), "--mode", "publish"]) == 1
     (demo / "README.md").write_text("# demo\n")
     assert package_demo.main(["--demo-dir", str(demo), "--mode", "publish"]) == 0
+
+def test_script_package_ships_binary_and_declared_assets_only(tmp_path):
+    demo = _demo(tmp_path, with_binary=False)
+    manifest = json.loads((demo / "demo.json").read_text())
+    manifest["build"] = {"kind": "script", "script": "build.sh", "binary": "pkg_demo"}
+    manifest["runtime"]["files"] = ["assets/data.bin"]
+    manifest["package"] = {"files": ["docs/guide.txt"]}
+    (demo / "demo.json").write_text(json.dumps(manifest))
+    for name in ["build.sh", "README.md", ".env", "assets/data.bin", "assets/key.pem",
+                 "src/.env", "private-note.txt", "docs/guide.txt"]:
+        path = demo / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("fixture")
+    # Unrelated metadata in source directories is not an implicit build input.
+    (demo / "src/local.data").write_text(json.dumps({"password": "example-fixture"}))
+    args = ["--demo-dir", str(demo), "--mode", "publish"]
+    assert package_demo.main(args) == 2
+    (demo / "dist").mkdir()
+    (demo / "dist/pkg_demo").write_bytes(_elf())
+    assert package_demo.main(args) == 0
+    with tarfile.open(demo / "dist/pkg_demo-1.0.0.tar.gz") as archive:
+        names = {member.partition("/")[2] for member in archive.getnames()}
+    assert {"build.sh", "src/main.c", "assets/data.bin", "dist/pkg_demo", "docs/guide.txt"} <= names
+    assert not {".env", "src/.env", "src/local.data", "assets/key.pem", "private-note.txt"} & names
+    manifest["package"]["files"].append("src/local.data")
+    (demo / "demo.json").write_text(json.dumps(manifest))
+    assert package_demo.main(args) == 1
+
+
+def test_package_rejects_declared_private_or_linked_asset(tmp_path):
+    demo = _demo(tmp_path)
+    manifest = json.loads((demo / "demo.json").read_text())
+    private = demo / ".env"
+    private.write_text("fixture")
+    alias = demo / "image.bin"
+    alias.symlink_to(private)
+    for path in [private, alias]:
+        manifest["runtime"]["files"] = [path.name]
+        (demo / "demo.json").write_text(json.dumps(manifest))
+        assert package_demo.main(["--demo-dir", str(demo)]) == 1
