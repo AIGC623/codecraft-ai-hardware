@@ -12,7 +12,7 @@
 
 - Arduino CLI with the Espressif core **4.0.0**, which is the first stable core with ESP32-S31 support. ESP32-S3 is also supported by the core. Pin exactly this version for reproducible builds.
 - A module whose flash holds two application slots. The core's `default` partition table does; `no_ota`, `noota_*` and `huge_app` schemes do not and cannot receive OTA.
-- A device that is provisioned with the API origin, EUI and DeviceKey (see [device integration](device-integration.md)), and a product whose key matches `OTA_PRODUCT_KEY`.
+- A device that is provisioned with the API origin, EUI and DeviceKey from `devices provision` (see [device integration](device-integration.md)), and a product whose key matches `OTA_PRODUCT_KEY`.
 
 ## Setup
 
@@ -24,7 +24,7 @@ arduino-cli core install esp32:esp32@4.0.0 --additional-urls https://espressif.g
 arduino-cli lib install --no-deps ArduinoJson@7.4.3
 ```
 
-Create the private configuration. These are user-provided inputs, not runnable values: edit `config.h` to set Wi-Fi, the HTTPS API origin, `DEVICE_EUI`, `DEVICE_KEY` and `OTA_PRODUCT_KEY`. Do not commit `config.h`.
+Create the private configuration. These are user-provided inputs, not runnable values: edit `config.h` to set Wi-Fi, the HTTPS API origin, `DEVICE_EUI`, `DEVICE_KEY` and `OTA_PRODUCT_KEY`. Get EUI/DeviceKey with `python3 scripts/ota.py devices provision`. Do not commit `config.h`.
 
 ```sh
 cd assets/codecraft_ota_example

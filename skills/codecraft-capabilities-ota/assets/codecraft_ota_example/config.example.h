@@ -7,11 +7,14 @@
 #define WIFI_SSID "YOUR_WIFI_SSID"
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 
-// HTTPS origin of the CodeCraft API for your environment, no path and no
-// trailing slash. Supplied by the user; do not guess it.
-#define CODECRAFT_API_ORIGIN "https://YOUR_API_HOST"
+// Device gateway origin (DeviceKey traffic), no path, no trailing slash.
+// Default: https://api-gateway.seeed.cc
+// Owner helper / Fleet UI use https://codecraft-fleet.seeed.cc; do not put that here.
+#define CODECRAFT_API_ORIGIN "https://api-gateway.seeed.cc"
 
 // Device identity: 16 hexadecimal EUI characters and 32 hexadecimal DeviceKey characters.
+// Obtain both with: python3 scripts/ota.py devices provision --mac ... --product-type ... --out ...
+// Copy from that private JSON; never invent credentials or commit them.
 #define DEVICE_EUI "0000000000000000"
 #define DEVICE_KEY "00000000000000000000000000000000"
 

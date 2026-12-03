@@ -2,7 +2,7 @@
 name: codecraft-capabilities-ota
 description: Manage your own CodeCraft community OTA firmware (products, versions, staged rollout, upgrade events) with your account access token, and integrate device-side update check, download and reporting, including complete Arduino-ESP32 and ESP-IDF examples for ESP32-S3 and ESP32-S31. Use to publish or query firmware versions and upgrade logs; not for USB/serial flashing, internal products, or other users' firmware.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   api-version: "v1"
 ---
 
@@ -10,10 +10,34 @@ metadata:
 
 ## Roles
 
-- **Firmware owner (workstation or Agent):** creates community products, uploads and publishes versions, controls the rollout, and reads upgrade events for your own releases. Authenticated with your CodeCraft account access token. Use the helper below and the [owner API](references/api.md).
+- **Firmware owner (workstation or Agent):** creates community products, uploads and publishes versions, controls the rollout, and reads upgrade events for your own releases. Authenticated with your CodeCraft account access token. Use the helper below and the [owner API](references/api.md). The same account provisions each device's EUI/DeviceKey (end users do not need to sign in).
 - **Device (MCU or Linux):** checks for an update, downloads the image, verifies it and reports the result. Authenticated with the device's own EUI/DeviceKey. Read [device integration](references/device-integration.md); the helper script is not a device runtime.
 
 Installing this skill grants no access. Run only the operations the user asked for. Publishing, promoting, yanking, rollout changes and deletions affect devices in the field: obtain the user's explicit approval for each of them, then add `--confirm`.
+
+## Device credentials (required before OTA)
+
+Community OTA check/download/report always uses Device auth. There is no anonymous path. The owner account mints credentials once per device and burns them into the firmware or protected storage; the person flashing the board does not need a separate CodeCraft login.
+
+Inputs the user must provide (do not invent them): the device MAC (12 hex characters, no separators), an enabled `product_type` code (for example `dev-board`), and a private output path for the credentials file.
+
+```sh
+python3 scripts/ota.py devices provision \
+  --mac DEVICE_MAC \
+  --product-type PRODUCT_TYPE \
+  --out /absolute/private/path/device-credentials.json
+```
+
+Stdout returns `eui`, `mac`, `product_type`, `binding_id` and `credentials_file` only. The DeviceKey is written solely into that private JSON file (`chmod 600`, never commit it, never paste it into prompts). Copy `eui` / `device_key` into the device `config.h` (or NVS); set the device `CODECRAFT_API_ORIGIN` to `https://api-gateway.seeed.cc` (device gateway)—not the Fleet host used by this helper. Keep the credentials file offline. Same owner + same MAC while still bound reuses the EUI and rotates the DeviceKey.
+
+List devices already bound to the account (for staged rollout allow lists):
+
+```sh
+python3 scripts/ota.py devices list
+python3 scripts/ota.py devices pairing-code
+```
+
+`pairing-code` alone is only for a device-side claim UX; prefer `devices provision` on the workstation when burning credentials.
 
 ## Firmware requirements
 
@@ -25,13 +49,13 @@ Requires Python 3.10+ and the standard library only. Run commands from this inst
 
 Two inputs are provided by the user; the helper does not discover, create or refresh them:
 
-- `CODECRAFT_API_ORIGIN`: the HTTPS origin of the CodeCraft API for your environment, without a path (HTTP is accepted only on loopback). Do not guess it.
+- `CODECRAFT_API_ORIGIN`: HTTPS origin without a path (HTTP only on loopback). Default `https://codecraft-fleet.seeed.cc` — same host as the CodeCraft Fleet admin UI (user Bearer → `/deviceapi/ota-services/v1/*` and `/deviceapi/device-management/v1/bindings*`). If the user supplies another origin, use only that value; do not invent hosts. Do not point this helper at `api-gateway` (device DeviceKey traffic only).
 - `CODECRAFT_ACCESS_TOKEN_FILE`: absolute path of a private file that contains only your CodeCraft account access token. Restrict it with `chmod 600`, keep it out of version control, and never place the token in prompts, command lines or URLs.
 
 Check that both are configured without printing the token:
 
 ```sh
-: "${CODECRAFT_API_ORIGIN:?Set CODECRAFT_API_ORIGIN to your CodeCraft API origin}"
+export CODECRAFT_API_ORIGIN="${CODECRAFT_API_ORIGIN:-https://codecraft-fleet.seeed.cc}"
 test -r "${CODECRAFT_ACCESS_TOKEN_FILE:?Set CODECRAFT_ACCESS_TOKEN_FILE to your private token file}"
 ```
 

@@ -18,13 +18,23 @@ import uuid
 sys.dont_write_bytecode = True
 
 BASE = '/deviceapi/ota-services/v1'
+BIND = '/deviceapi/device-management/v1/bindings'
+CLAIM = '/deviceapi/device-management/v1/bind/claim'
 MAX_FIRMWARE = 16 * 1024 * 1024
 MAX_RESPONSE = 4 * 1024 * 1024
 PRODUCT_KEY = re.compile(r'^[a-z0-9][a-z0-9._-]{1,63}$')
 BOARD_FAMILY = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 VERSION = re.compile(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
 EUI = re.compile(r'^[0-9A-Fa-f]{16}$')
+MAC = re.compile(r'^[0-9A-Fa-f]{12}$')
+PRODUCT_TYPE = re.compile(r'^[a-z0-9][a-z0-9-]{1,31}$')
+DEVICE_KEY = re.compile(r'^[0-9A-Fa-f]{32}$')
 EVENTS = ('check', 'download_ok', 'download_fail', 'apply_ok', 'apply_fail')
+
+
+def api_path_ok(path):
+    return (path.startswith(BASE + '/') or path == BIND or path.startswith(BIND + '/')
+            or path == CLAIM)
 
 
 class SkillError(Exception):
@@ -100,13 +110,15 @@ class OTAAPI:
         self.authorization = 'Bearer ' + token
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
-    def call(self, method, path, query=None, body=None, raw=None, content_type=None):
-        if not path.startswith(BASE + '/') or '?' in path or '#' in path or '\\' in path:
-            raise SkillError('Only fixed CodeCraft OTA API paths are accepted.')
+    def call(self, method, path, query=None, body=None, raw=None, content_type=None, auth=True):
+        if not api_path_ok(path) or '?' in path or '#' in path or '\\' in path:
+            raise SkillError('Only fixed CodeCraft OTA and device-binding API paths are accepted.')
         url = self.origin + path
         if query:
             url += '?' + urllib.parse.urlencode({k: v for k, v in query.items() if v not in (None, '')})
-        headers = {'Authorization': self.authorization, 'Accept': 'application/json'}
+        headers = {'Accept': 'application/json'}
+        if auth:
+            headers['Authorization'] = self.authorization
         data = raw
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode()
@@ -299,13 +311,92 @@ def events(api, args):
     emit(api.call('GET', BASE + '/events', query))
 
 
+def mac_value(value):
+    if not MAC.match(value):
+        raise SkillError('MAC must be 12 hexadecimal characters (no separators).')
+    return value.upper()
+
+
+def product_type(value):
+    if not PRODUCT_TYPE.match(value):
+        raise SkillError('Product type must be 2-32 characters of lowercase letters, digits or "-".')
+    return value
+
+
+def write_credentials(path, payload):
+    target = Path(path).expanduser()
+    if target.exists():
+        raise SkillError('Credentials file already exists; refuse to overwrite.')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(payload, ensure_ascii=False, indent=2) + '\n'
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            out.write(data)
+    except Exception:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise
+    return str(target)
+
+
+def devices(api, args):
+    if args.action == 'list':
+        emit(api.call('GET', BIND, {'status': args.status, 'product_type': args.product_type,
+                                    'eui': eui_list([args.eui])[0] if args.eui else None,
+                                    'mac': mac_value(args.mac) if args.mac else None, **paging(args)}))
+        return
+    if args.action == 'pairing-code':
+        body = {}
+        if args.platform_code:
+            body['platform_code'] = args.platform_code.strip()
+        emit(api.call('POST', BIND + '/pairing-codes', body=body or None))
+        return
+    # provision: create a pairing code, claim once, write EUI/DeviceKey to a private file.
+    out = Path(args.out).expanduser()
+    if out.exists():
+        raise SkillError('Credentials file already exists; refuse to overwrite.')
+    mac = mac_value(args.mac)
+    ptype = product_type(args.product_type)
+    pairing = api.call('POST', BIND + '/pairing-codes', body={'platform_code': args.platform_code.strip()})
+    code = pairing.get('code') if isinstance(pairing, dict) else None
+    if not isinstance(code, str) or not code:
+        raise SkillError('Pairing code response was incomplete; no automatic retry.')
+    claim_body = {'pairing_code': code, 'product_type': ptype, 'mac': mac}
+    if args.fw_version:
+        if not VERSION.match(args.fw_version):
+            raise SkillError('Firmware version must be MAJOR.MINOR.PATCH.')
+        claim_body['fw_version'] = args.fw_version
+    if args.model:
+        claim_body['model'] = args.model.strip()
+    claimed = api.call('POST', CLAIM, body=claim_body, auth=False)
+    eui = claimed.get('eui') if isinstance(claimed, dict) else None
+    key = claimed.get('device_key') if isinstance(claimed, dict) else None
+    binding_id = claimed.get('binding_id') if isinstance(claimed, dict) else None
+    if not (isinstance(eui, str) and EUI.match(eui) and isinstance(key, str) and DEVICE_KEY.match(key)):
+        raise SkillError('Claim response was incomplete; no automatic retry.')
+    path = write_credentials(out, {
+        'eui': eui.upper(),
+        'device_key': key.upper(),
+        'mac': mac,
+        'product_type': ptype,
+        'binding_id': binding_id,
+        'api_origin': api.origin,
+    })
+    # Never print device_key: stdout only confirms what was written.
+    emit({'eui': eui.upper(), 'mac': mac, 'product_type': ptype, 'binding_id': binding_id,
+          'credentials_file': path})
+
+
 def add_paging(parser):
     parser.add_argument('--limit', type=int, help='Page size 1-100')
     parser.add_argument('--cursor', help='next_cursor from the previous page')
 
 
 def parser():
-    root = argparse.ArgumentParser(description='Manage your CodeCraft community OTA products, releases, rollout and events.')
+    root = argparse.ArgumentParser(description='Manage your CodeCraft community OTA products, releases, rollout, events and device credentials.')
     groups = root.add_subparsers(dest='group', required=True)
 
     p = groups.add_parser('products').add_subparsers(dest='action', required=True)
@@ -372,13 +463,30 @@ def parser():
     item.add_argument('--eui')
     item.add_argument('--event', choices=EVENTS)
     add_paging(item)
+
+    d = groups.add_parser('devices').add_subparsers(dest='action', required=True)
+    item = d.add_parser('list', help='List devices bound to your account')
+    item.add_argument('--status', choices=('bound', 'unbound'))
+    item.add_argument('--product-type')
+    item.add_argument('--eui')
+    item.add_argument('--mac')
+    add_paging(item)
+    item = d.add_parser('pairing-code', help='Create a short-lived pairing code for claim')
+    item.add_argument('--platform-code', default='code_craft')
+    item = d.add_parser('provision', help='Claim EUI/DeviceKey for one device and write a private credentials file')
+    item.add_argument('--mac', required=True, help='12 hex MAC characters, no separators')
+    item.add_argument('--product-type', required=True, help='Enabled product type code, e.g. dev-board')
+    item.add_argument('--out', required=True, help='Private path for the credentials JSON (created, never overwritten)')
+    item.add_argument('--platform-code', default='code_craft')
+    item.add_argument('--fw-version', help='Optional MAJOR.MINOR.PATCH reported at claim')
+    item.add_argument('--model', help='Optional model string reported at claim')
     return root
 
 
 def main():
     args = parser().parse_args()
     api = OTAAPI()
-    {'products': products, 'releases': releases, 'rollout': rollout, 'events': events}[args.group](api, args)
+    {'products': products, 'releases': releases, 'rollout': rollout, 'events': events, 'devices': devices}[args.group](api, args)
 
 
 if __name__ == '__main__':

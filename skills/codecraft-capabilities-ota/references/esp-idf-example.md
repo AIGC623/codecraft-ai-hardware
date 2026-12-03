@@ -18,7 +18,7 @@ The download is written by the example itself rather than by `esp_https_ota`, be
 
 ## Setup
 
-Run from this installed skill's root directory in a POSIX shell. These are user-provided inputs, not runnable values: edit `main/config.h` to set Wi-Fi, the HTTPS API origin, `DEVICE_EUI`, `DEVICE_KEY` and `OTA_PRODUCT_KEY`. Do not commit `config.h`.
+Run from this installed skill's root directory in a POSIX shell. These are user-provided inputs, not runnable values: edit `main/config.h` to set Wi-Fi, the HTTPS API origin, `DEVICE_EUI`, `DEVICE_KEY` and `OTA_PRODUCT_KEY`. Get EUI/DeviceKey with `python3 scripts/ota.py devices provision` (see [device integration](device-integration.md)). Do not commit `config.h`.
 
 ```sh
 . "$IDF_PATH/export.sh"

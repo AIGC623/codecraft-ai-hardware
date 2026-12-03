@@ -4,7 +4,22 @@ Use this reference when implementing update checks in MCU firmware or a Linux ap
 
 ## Inputs and authentication
 
-The device is provisioned with three values: the HTTPS API origin, its EUI and its DeviceKey. Do not guess any of them and do not provision a new identity to bypass a failure. Every request sends:
+The device is provisioned with three values: the HTTPS **device** API origin, its EUI and its DeviceKey. Do not guess any of them and do not provision a new identity to bypass a failure.
+
+Device calls (check / download / report) use the public device gateway `https://api-gateway.seeed.cc`, not the Fleet admin host. Put that value in firmware `CODECRAFT_API_ORIGIN`. If the user supplies another device origin, use only that value.
+
+Obtain EUI/DeviceKey with the owner's account on a workstation (end users do not sign in). The workstation helper uses the Fleet origin (see [SKILL.md](../SKILL.md)); from this skill's root directory, after that `CODECRAFT_API_ORIGIN` and `CODECRAFT_ACCESS_TOKEN_FILE` are set:
+
+```sh
+python3 scripts/ota.py devices provision \
+  --mac DEVICE_MAC \
+  --product-type PRODUCT_TYPE \
+  --out /absolute/private/path/device-credentials.json
+```
+
+`DEVICE_MAC` is 12 hexadecimal characters with no separators. `PRODUCT_TYPE` must be an enabled product-type code for the environment (for example `dev-board`). The command creates a pairing code, claims once, and writes `eui` and `device_key` only to the private `--out` file; stdout never prints the DeviceKey. Put those values into device configuration (compile-time `config.h` for the examples, or protected storage). Do not invent credentials, reuse another device's key, or put the key in URLs, logs or prompts. Public contract details are in the [owner API](api.md#device-credentials).
+
+Every OTA request then sends:
 
 ```text
 Authorization: Device <standard padded Base64 of ASCII(eui + ":" + deviceKey)>
