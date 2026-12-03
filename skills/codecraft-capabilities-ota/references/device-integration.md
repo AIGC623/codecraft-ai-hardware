@@ -4,11 +4,13 @@ Use this reference when implementing update checks in MCU firmware or a Linux ap
 
 ## Inputs and authentication
 
-The device is provisioned with three values: the HTTPS **device** API origin, its EUI and its DeviceKey. Do not guess any of them and do not provision a new identity to bypass a failure.
+The device is provisioned with three values: the HTTPS **device** API origin, its EUI and its DeviceKey. Do not guess any of them.
 
-Device calls (check / download / report) use the public device gateway `https://api-gateway.seeed.cc`, not the Fleet admin host. Put that value in firmware `CODECRAFT_API_ORIGIN`. If the user supplies another device origin, use only that value.
+Owner Fleet origin and device gateway form one environment pair. EUI/DeviceKey minted on a Fleet host work only on that environment's device gateway. Do not reuse credentials burned for another origin, and do not point the device at a gateway while the owner helper provisions against a different Fleet host. Production defaults: device gateway `https://api-gateway.seeed.cc`, owner Fleet `https://codecraft-fleet.seeed.cc`. If the user supplies another pair, use only those values.
 
-Obtain EUI/DeviceKey with the owner's account on a workstation (end users do not sign in). The workstation helper uses the Fleet origin (see [SKILL.md](../SKILL.md)); from this skill's root directory, after that `CODECRAFT_API_ORIGIN` and `CODECRAFT_ACCESS_TOKEN_FILE` are set:
+Device calls (check / download / report) use the device gateway, not the Fleet admin host. Put that gateway in firmware `CODECRAFT_API_ORIGIN`.
+
+Obtain EUI/DeviceKey with the owner's account on a workstation (end users do not sign in). The workstation helper uses the Fleet origin (see [SKILL.md](../SKILL.md)); from this skill's root directory, after that `CODECRAFT_API_ORIGIN` and `CODECRAFT_ACCESS_TOKEN_FILE` are set to the **same** environment as the device gateway:
 
 ```sh
 python3 scripts/ota.py devices provision \
@@ -17,7 +19,7 @@ python3 scripts/ota.py devices provision \
   --out /absolute/private/path/device-credentials.json
 ```
 
-`DEVICE_MAC` is 12 hexadecimal characters with no separators. `PRODUCT_TYPE` must be an enabled product-type code for the environment (for example `dev-board`). The command creates a pairing code, claims once, and writes `eui` and `device_key` only to the private `--out` file; stdout never prints the DeviceKey. Put those values into device configuration (compile-time `config.h` for the examples, or protected storage). Do not invent credentials, reuse another device's key, or put the key in URLs, logs or prompts. Public contract details are in the [owner API](api.md#device-credentials).
+`DEVICE_MAC` is 12 hexadecimal characters with no separators. `PRODUCT_TYPE` must be an enabled product-type code for the environment (for example `dev-board`). The command creates a pairing code, claims once, and writes `eui` and `device_key` only to the private `--out` file; stdout never prints the DeviceKey. Put those values into device configuration (compile-time `config.h` for the examples, or protected storage). Do not invent credentials, reuse another device's key from a different environment, or put the key in URLs, logs or prompts. Public contract details are in the [owner API](api.md#device-credentials).
 
 Every OTA request then sends:
 
@@ -27,7 +29,7 @@ Authorization: Device <standard padded Base64 of ASCII(eui + ":" + deviceKey)>
 
 Encode the hexadecimal text, not decoded bytes; use the `Device` scheme, not `Bearer`. Base64 is reversible and is not encryption. Keep credentials out of URLs, logs and telemetry. The portable C99 helper [device_auth.h](../assets/device_auth.h) builds the header value into a 76-byte caller buffer (`codecraft_device_authorization(eui, device_key, out, CODECRAFT_AUTH_HEADER_SIZE)`); it does no networking, TLS or storage. Use an accurate clock, set timeouts, bound response sizes and do not follow redirects to another origin.
 
-All paths start with `/deviceapi/ota-services/v1`. JSON responses use `{"code":200,"msg":"success","data":...}`; accept success only when the HTTP status is 200 and `code` is 200. Authentication and access failures return their own non-200 status.
+All paths start with `/deviceapi/ota-services/v1`. JSON responses use `{"code":200,"msg":"success","data":...}`; accept success only when the HTTP status is 200 and `code` is 200. Authentication and access failures return their own non-200 `code`. Business `code` **11201** (message often `You have no options permission`) means the DeviceKey was rejected—usually wrong environment or stale credentials. Re-provision on the session's Fleet origin, burn the new key, keep the firmware gateway matched; do not keep calling `/check` with the old board credentials, and do not treat 11201 as a product or rollout failure.
 
 ## Check for an update
 

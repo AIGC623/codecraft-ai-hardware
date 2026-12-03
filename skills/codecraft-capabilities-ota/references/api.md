@@ -78,5 +78,6 @@ A device is offered a release when it is not on the `deny` list and it is on the
 - 404: the product or release does not exist for this account.
 - 409: the state does not allow the change (duplicate version, second non-full published release, deleting a non-draft release or a product that has releases).
 - 413: the firmware exceeds the size limit. 422: invalid parameters. 429: daily upload limit reached. 503: temporarily unavailable.
+- Device routes (`/check`, download, `/reports`): business `code` 11201 (often `You have no options permission`) means DeviceKey rejected. Credentials are bound to the Fleet/device-gateway environment pair that minted them; re-provision on the current Fleet origin and burn the new key. Do not treat 11201 as a missing product, publish or rollout problem.
 
 Do not retry a write automatically, switch accounts, or change product keys to bypass a limit. A timeout leaves the outcome uncertain: query the current state first.

@@ -2,7 +2,7 @@
 name: codecraft-capabilities-ota
 description: Manage your own CodeCraft community OTA firmware (products, versions, staged rollout, upgrade events) with your account access token, and integrate device-side update check, download and reporting, including complete Arduino-ESP32 and ESP-IDF examples for ESP32-S3 and ESP32-S31. Use to publish or query firmware versions and upgrade logs; not for USB/serial flashing, internal products, or other users' firmware.
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
   api-version: "v1"
 ---
 
@@ -19,7 +19,9 @@ Installing this skill grants no access. Run only the operations the user asked f
 
 Community OTA check/download/report always uses Device auth. There is no anonymous path. The owner account mints credentials once per device and burns them into the firmware or protected storage; the person flashing the board does not need a separate CodeCraft login.
 
-Inputs the user must provide (do not invent them): the device MAC (12 hex characters, no separators), an enabled `product_type` code (for example `dev-board`), and a private output path for the credentials file.
+**Environment pair (mandatory).** Owner Fleet origin and device gateway are one matched pair. Credentials minted on a Fleet origin authenticate only against that environment's device gateway. Never mix: do not burn a board's existing EUI/DeviceKey from another origin into firmware that talks to a different device gateway, and do not point a device at a gateway while provisioning against a different Fleet host. Production defaults: owner helper `https://codecraft-fleet.seeed.cc`, device firmware `https://api-gateway.seeed.cc`. If the user names another Fleet origin (for example a test Fleet host), use only that value for every owner/provision call in the session, and set the device `CODECRAFT_API_ORIGIN` only to the matching device gateway the user supplies for that same environment—never keep production credentials or the production device gateway.
+
+Inputs the user must provide (do not invent them): the device MAC (12 hex characters, no separators), an enabled `product_type` code (for example `dev-board`), a private output path for the credentials file, and—when not using the production pair—both the Fleet origin and the device gateway for that environment.
 
 ```sh
 python3 scripts/ota.py devices provision \
@@ -28,7 +30,9 @@ python3 scripts/ota.py devices provision \
   --out /absolute/private/path/device-credentials.json
 ```
 
-Stdout returns `eui`, `mac`, `product_type`, `binding_id` and `credentials_file` only. The DeviceKey is written solely into that private JSON file (`chmod 600`, never commit it, never paste it into prompts). Copy `eui` / `device_key` into the device `config.h` (or NVS); set the device `CODECRAFT_API_ORIGIN` to `https://api-gateway.seeed.cc` (device gateway)—not the Fleet host used by this helper. Keep the credentials file offline. Same owner + same MAC while still bound reuses the EUI and rotates the DeviceKey.
+Stdout returns `eui`, `mac`, `product_type`, `binding_id` and `credentials_file` only. The DeviceKey is written solely into that private JSON file (`chmod 600`, never commit it, never paste it into prompts). Copy `eui` / `device_key` into the device `config.h` (or NVS); set the device `CODECRAFT_API_ORIGIN` to the device gateway of the **same** environment used for `devices provision` (production default `https://api-gateway.seeed.cc`)—not the Fleet host used by this helper. Keep the credentials file offline. Same owner + same MAC while still bound on **that** Fleet origin reuses the EUI and rotates the DeviceKey.
+
+When `/check` (or download/report) returns business `code` **11201** (often `You have no options permission`) or another Device-auth rejection: the DeviceKey is rejected. Typical cause is credentials from a different environment or a stale key. Stop retrying with the board's old EUI/DeviceKey. Re-run `devices provision` against the Fleet origin configured for this session, burn the new credentials, and keep the firmware device gateway matched to that origin. Do not invent hosts or invent a new MAC to bypass this.
 
 List devices already bound to the account (for staged rollout allow lists):
 
@@ -120,5 +124,6 @@ Only drafts can be deleted with `releases delete`; a product can be deleted only
 - One non-full published release per product at a time; a duplicate version, an invalid state change or a second staged release returns HTTP 409.
 - Community uploads have a small daily limit; HTTP 429 means it is exhausted. Do not create new accounts or products to bypass it.
 - A timeout or interrupted upload can still have created the draft: list releases before uploading again. No command retries automatically.
+- Device `/check` with `code` 11201 (or equivalent Device-auth failure) is not a missing product or rollout problem: fix the environment pair and re-provision as above. Do not keep calling `/check` with the previous board credentials, and do not treat it as a publish/rollout issue.
 - Do not claim a device updated until `apply_ok` appears in its events. A published release is not proof that any device installed it, and this skill does not establish hardware support for a board.
 - The service chooses what is offered to each device. There are no model, provider, endpoint or routing options.
