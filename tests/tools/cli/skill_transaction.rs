@@ -4,7 +4,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, J) {
     let repo = tmp.path().join("repo");
     let candidate = tmp.path().join("candidate");
     let pkg = format!("skills/{SDK}");
-    let record = SDK_RECORD;
+    let record = "tools/skill_packages/recamera/release.json";
     fs::create_dir_all(repo.join(&pkg)).unwrap();
     fs::write(repo.join(&pkg).join("SKILL.md"), "original").unwrap();
     write(&repo.join(record), &json!({"original":true})).unwrap();
@@ -18,7 +18,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, J) {
 fn failed_metadata_replacement_rolls_back_package_and_record() {
     let (_tmp, repo, candidate, m) = fixture();
     let before = inventory(&repo).unwrap();
-    let result = install_transaction(&repo, &candidate, &m, true, &mut |a, b| {
+    let result = install_transaction(&repo, &candidate, &m, Some(SDK), &mut |a, b| {
         if b.ends_with("release.json") {
             Err(std::io::Error::other("injected metadata failure"))
         } else {
@@ -36,7 +36,7 @@ fn failed_metadata_replacement_rolls_back_package_and_record() {
 #[test]
 fn failed_restoration_retains_original_bytes_for_recovery() {
     let (_tmp, repo, candidate, m) = fixture();
-    let result = install_transaction(&repo, &candidate, &m, true, &mut |a, b| {
+    let result = install_transaction(&repo, &candidate, &m, Some(SDK), &mut |a, b| {
         if b.ends_with("release.json")
             || a.file_name().unwrap().to_string_lossy().starts_with("old-")
         {

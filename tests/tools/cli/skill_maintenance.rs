@@ -50,8 +50,8 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn unchanged_candidates_are_reproducible_and_preserve_provenance() {
     let (tmp, repo) = fixture();
-    let a = release::prepare(&repo, &tmp.path().join("a"), &json!({}), false).unwrap();
-    let b = release::prepare(&repo, &tmp.path().join("b"), &json!({}), false).unwrap();
+    let a = release::prepare(&repo, &tmp.path().join("a"), &json!({}), None).unwrap();
+    let b = release::prepare(&repo, &tmp.path().join("b"), &json!({}), None).unwrap();
     assert_eq!(a["review_sha256"], b["review_sha256"]);
     assert_eq!(
         release::inventory(&tmp.path().join("a")).unwrap(),
@@ -61,7 +61,7 @@ fn unchanged_candidates_are_reproducible_and_preserve_provenance() {
         &repo,
         &tmp.path().join("a"),
         Some(s(&a["review_sha256"]).unwrap()),
-        false,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -78,31 +78,28 @@ fn version_review_candidate_tamper_and_source_drift_fail() {
         fs::read_to_string(&file).unwrap() + "\nReviewed fixture note.\n",
     )
     .unwrap();
-    assert!(release::prepare(&repo, &tmp.path().join("bad"), &json!({}), false).is_err());
+    assert!(release::prepare(&repo, &tmp.path().join("bad"), &json!({}), None).is_err());
     assert!(!tmp.path().join("bad").exists());
     let v = json!({"codecraft-capabilities-asr":{"skill_version":"99.0.0"}});
     let out = tmp.path().join("good");
-    let made = release::prepare(&repo, &out, &v, false).unwrap();
+    let made = release::prepare(&repo, &out, &v, None).unwrap();
     assert_eq!(
         made["packages"]["codecraft-capabilities-asr"]["classification"],
         "documentation"
     );
-    assert!(release::inspect(&repo, &out, Some(&"0".repeat(64)), false).is_err());
+    assert!(release::inspect(&repo, &out, Some(&"0".repeat(64)), None).is_err());
     fs::write(out.join("rogue.txt"), "extra").unwrap();
-    assert!(release::inspect(&repo, &out, None, false).is_err());
+    assert!(release::inspect(&repo, &out, None, None).is_err());
     fs::remove_file(out.join("rogue.txt")).unwrap();
     fs::write(file, "drift").unwrap();
-    assert!(release::inspect(&repo, &out, None, false).is_err());
+    assert!(release::inspect(&repo, &out, None, None).is_err());
 }
 #[test]
 fn helper_is_owned_by_an_installed_package_and_conflicts_are_not_overwritten() {
     let (tmp, repo) = fixture();
     let helper = repo.join(release::HELPER);
     let bytes = fs::read(&helper).unwrap();
-    for id in obj(&release::records(&repo, false).unwrap())
-        .unwrap()
-        .keys()
-    {
+    for id in obj(&release::records(&repo, None).unwrap()).unwrap().keys() {
         assert_eq!(
             fs::read(repo.join(format!("skills/{id}/scripts/device_api.py"))).unwrap(),
             bytes
@@ -114,38 +111,44 @@ fn helper_is_owned_by_an_installed_package_and_conflicts_are_not_overwritten() {
     )
     .unwrap();
     let mut versions = object();
-    for id in obj(&release::records(&repo, false).unwrap())
-        .unwrap()
-        .keys()
-    {
+    for id in obj(&release::records(&repo, None).unwrap()).unwrap().keys() {
         versions[id] = json!({"skill_version":"99.0.0"});
     }
-    let result = release::prepare(&repo, &tmp.path().join("runtime"), &versions, false).unwrap();
+    let result = release::prepare(&repo, &tmp.path().join("runtime"), &versions, None).unwrap();
     assert!(obj(&result["packages"])
         .unwrap()
         .values()
         .all(|v| v["classification"] == "runtime"));
     let other = repo.join("skills/codecraft-capabilities-asr/scripts/device_api.py");
     fs::write(other, "unreviewed conflicting bytes").unwrap();
-    assert!(release::prepare(&repo, &tmp.path().join("conflict"), &versions, false).is_err());
+    assert!(release::prepare(&repo, &tmp.path().join("conflict"), &versions, None).is_err());
 }
 #[test]
 fn sdk_candidate_pins_original_import_and_rejects_private_files() {
     let (tmp, repo) = fixture();
     let out = tmp.path().join("sdk");
-    let made = release::prepare(&repo, &out, &json!({}), true).unwrap();
-    release::inspect(&repo, &out, Some(s(&made["review_sha256"]).unwrap()), true).unwrap();
+    let made = release::prepare(&repo, &out, &json!({}), Some(release::SDK)).unwrap();
+    release::inspect(
+        &repo,
+        &out,
+        Some(s(&made["review_sha256"]).unwrap()),
+        Some(release::SDK),
+    )
+    .unwrap();
     let path = repo.join("skills/codecraft-development-recamera-pysdk/.env");
     fs::write(path, "fixture=true").unwrap();
-    assert!(release::prepare(&repo, &tmp.path().join("private"), &json!({}), true).is_err());
+    assert!(release::prepare(
+        &repo,
+        &tmp.path().join("private"),
+        &json!({}),
+        Some(release::SDK)
+    )
+    .is_err());
 }
 #[test]
 fn package_contracts_reject_weakening_defaults_and_version_confusion() {
     let root = root();
-    for id in obj(&release::records(&root, false).unwrap())
-        .unwrap()
-        .keys()
-    {
+    for id in obj(&release::records(&root, None).unwrap()).unwrap().keys() {
         let (r, c) = codecraft::skills::package(&root, id).unwrap();
         contracts::validate(&c, &r["files"]).unwrap();
         let mut bad = c.clone();
@@ -210,11 +213,17 @@ fn reviewed_candidate_runs_real_offline_clients_and_applies_only_reviewed_bytes(
         &repo,
         &out,
         &json!({"codecraft-development-recamera-pysdk":{"skill_version":"99.0.0"}}),
-        true,
+        Some(release::SDK),
     )
     .unwrap();
     std::env::set_var("CODECRAFT_TEST_CLI", env!("CARGO_BIN_EXE_codecraft"));
-    let applied = release::apply(&repo, &out, s(&made["review_sha256"]).unwrap(), true).unwrap();
+    let applied = release::apply(
+        &repo,
+        &out,
+        s(&made["review_sha256"]).unwrap(),
+        Some(release::SDK),
+    )
+    .unwrap();
     assert_eq!(applied["status"], "passed");
     assert_eq!(applied["repository_changed"], true);
     assert!(!repo.join(".codecraft/skill-release.lock").exists());
@@ -222,4 +231,17 @@ fn reviewed_candidate_runs_real_offline_clients_and_applies_only_reviewed_bytes(
         fs::read(root().join("docs/recamera-skill-import.json")).unwrap(),
         fs::read(repo.join("docs/recamera-skill-import.json")).unwrap()
     );
+}
+#[test]
+fn standalone_record_registry_selects_exactly_one_skill() {
+    let root = root();
+    for id in [
+        "codecraft-development-recamera-pysdk",
+        "codecraft-development-recamera-2002-cpp",
+    ] {
+        let records = release::records(&root, Some(id)).unwrap();
+        assert!(records.get(id).is_some());
+        assert_eq!(obj(&records).unwrap().len(), 1);
+    }
+    assert!(release::records(&root, Some("codecraft-development-unknown")).is_err());
 }

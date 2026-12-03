@@ -1,9 +1,22 @@
-# reCamera SDK Skill maintenance
+# reCamera Skill maintenance
 
 This is repository maintenance for the standalone
-`codecraft-development-recamera-pysdk` package. Application execution remains in
-the installed Skill; hardware support remains a separate Device/Target concern.
-See the [ownership and TODO ledger](recamera-sdk-todo.md).
+`codecraft-development-recamera-pysdk` and
+`codecraft-development-recamera-2002-cpp` packages. Application execution
+remains in the installed Skill; hardware support remains a separate
+Device/Target concern. See the [ownership and TODO ledger](recamera-sdk-todo.md).
+
+Each standalone Skill has its own release record and immutable import evidence:
+
+| Skill | Release record | Import evidence | Generated API references |
+| --- | --- | --- | --- |
+| `codecraft-development-recamera-pysdk` | `tools/skill_packages/recamera/release.json` | `docs/recamera-skill-import.json` | Yes |
+| `codecraft-development-recamera-2002-cpp` | `tools/skill_packages/recamera-2002-cpp/release.json` | `docs/recamera-2002-cpp-skill-import.json` | No |
+
+The pysdk-specific source and reference sections below do not apply to the
+2002 C++ package. Its candidate, check, review and apply procedure is the same,
+with `--skill codecraft-development-recamera-2002-cpp`. Its package version is
+independent and starts at `1.0.0`.
 
 ## Sources and independent identities
 
@@ -96,6 +109,7 @@ it does not install a Skill, push Git history or publish an artifact.
 
 ```sh
 codecraft maintenance test --path tests/skills/codecraft-development-recamera-pysdk
+codecraft maintenance test --path tests/skills/codecraft-development-recamera-2002-cpp
 codecraft maintenance test --path tests/tools/skill_packages/recamera
 codecraft maintenance generate --check
 codecraft validate --static

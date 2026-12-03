@@ -43,6 +43,19 @@ Reference generation and reviewed package inventories live in repository tools,
 outside the installed Skill. See [SDK maintenance](../docs/development/recamera-sdk-maintenance.md)
 and the [optimization TODOs](../docs/development/recamera-sdk-todo.md).
 
+## reCamera 2002 C++ development
+
+Use [codecraft-development-recamera-2002-cpp](codecraft-development-recamera-2002-cpp/SKILL.md)
+for reCamera 2002 / SG200X C/C++ demos: workspace scaffolding, `.cvimodel`
+conversion, SDK-free cross-compilation, host smoke tests, deterministic
+packaging, authorized SSH deployment and evidence, and the optional host-side
+live viewer. Copy the whole Skill directory for independent use. It does not
+register a native Target or establish board support. Device writes, service
+stops and installation remain separately authorized operations. See its
+[provenance](codecraft-development-recamera-2002-cpp/references/provenance.md).
+Package inventory and the immutable import record live in repository tools,
+outside the installed Skill.
+
 ## External SenseCraft CLI
 
 Use the official Skill bundled with @seeed-studio/sensecraft-cli for platform

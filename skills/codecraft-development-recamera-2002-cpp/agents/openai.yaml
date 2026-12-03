@@ -1,0 +1,7 @@
+interface:
+  display_name: "reCamera 2002 C++ Development"
+  short_description: "Build, validate and deliver SG200X C++ demos"
+  default_prompt: "Use $codecraft-development-recamera-2002-cpp to build a reCamera 2002 C++ demo and report offline, device and evidence results separately."
+
+policy:
+  allow_implicit_invocation: false

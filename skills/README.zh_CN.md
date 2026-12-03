@@ -32,6 +32,16 @@ Skills 负责硬件开发工作流和独立云端客户端。设备事实与原�
 参见 [SDK 维护流程](../docs/development/recamera-sdk-maintenance.md)和
 [优化 TODO](../docs/development/recamera-sdk-todo.md)。
 
+## reCamera 2002 C++ 开发
+
+[codecraft-development-recamera-2002-cpp](codecraft-development-recamera-2002-cpp/SKILL.md)
+用于 reCamera 2002 / SG200X C/C++ 示例：工作区生成、`.cvimodel` 转换、
+无 SDK 交叉编译、主机冒烟测试、确定性打包、经授权的 SSH 部署与证据采集，
+以及可选的主机侧实时查看器。复制完整 Skill 目录即可独立使用。该工作流不注册
+原生 Target，也不表示已验证板卡支持。设备写入、服务停止和安装仍是需要相应
+授权的独立操作。参见其[来源记录](codecraft-development-recamera-2002-cpp/references/provenance.md)。
+包文件清单和不可变导入记录由仓库工具维护，不随 Skill 安装。
+
 ## 外部 SenseCraft CLI
 
 平台认证、云端设备、遥测、Hub、文件、模型库和云端部署使用 @seeed-studio/sensecraft-cli 自带的官方 Skill，遵循[安装与路由指南](../docs/development/sensecraft-cli.md)。仅在需要时安装到仓库外；原生开发无需此工具，安装不授权平台操作。

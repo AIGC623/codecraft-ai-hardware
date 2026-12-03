@@ -8,9 +8,33 @@ use std::{
     path::{Component, Path, PathBuf},
     process::Command,
 };
-const SDK: &str = "codecraft-development-recamera-pysdk";
+pub const SDK: &str = "codecraft-development-recamera-pysdk";
 pub const HELPER: &str = "skills/codecraft-capabilities-llm/scripts/device_api.py";
-const SDK_RECORD: &str = "tools/skill_packages/recamera/release.json";
+
+/// Independently installable development Skills and their release records.
+/// The records live outside the packages so a package never hashes itself.
+const STANDALONE: &[(&str, &str, &[&str])] = &[
+    (
+        SDK,
+        "tools/skill_packages/recamera/release.json",
+        &[
+            "tools/skill_packages/recamera/api-notes.json",
+            "tools/skill_packages/recamera/api-http-notes.json",
+        ],
+    ),
+    (
+        "codecraft-development-recamera-2002-cpp",
+        "tools/skill_packages/recamera-2002-cpp/release.json",
+        &[],
+    ),
+];
+
+fn standalone(id: &str) -> Option<(&'static str, &'static [&'static str])> {
+    STANDALONE
+        .iter()
+        .find(|(name, _, _)| *name == id)
+        .map(|(_, record, sources)| (*record, *sources))
+}
 
 pub(crate) fn captured(
     command: &mut Command,
@@ -105,12 +129,13 @@ pub fn inventory(root: &Path) -> Result<J> {
     }
     Ok(out)
 }
-pub fn records(root: &Path, sdk: bool) -> Result<J> {
+pub fn records(root: &Path, skill: Option<&str>) -> Result<J> {
     let mut out = object();
-    if sdk {
-        let record = read(&safe(root, SDK_RECORD)?)?;
-        ensure!(record["id"] == SDK, "Wrong SDK record");
-        out[SDK] = record;
+    if let Some(selected) = skill {
+        let (record_path, _) = standalone(selected).context("Unknown standalone Skill")?;
+        let record = read(&safe(root, record_path)?)?;
+        ensure!(record["id"] == selected, "Wrong standalone Skill record");
+        out[selected] = record;
     } else {
         for e in fs::read_dir(safe(root, "tools/skill_packages/packages")?)? {
             let e = e?;
@@ -118,7 +143,7 @@ pub fn records(root: &Path, sdk: bool) -> Result<J> {
                 let record = read(&e.path())?;
                 let id = s(&record["id"])?.to_owned();
                 ensure!(
-                    record_path(&id, false)?
+                    record_path(&id, None)?
                         == e.path()
                             .strip_prefix(root)?
                             .to_string_lossy()
@@ -142,7 +167,7 @@ pub fn records(root: &Path, sdk: bool) -> Result<J> {
     }
     let commit_pattern = regex::Regex::new(r"^[a-f0-9]{40}$")?;
     for (id, r) in obj(&out)? {
-        let expected: BTreeSet<&str> = if sdk {
+        let expected: BTreeSet<&str> = if skill.is_some() {
             ["schema_version", "id", "version", "source", "files"]
                 .into_iter()
                 .collect()
@@ -164,7 +189,7 @@ pub fn records(root: &Path, sdk: bool) -> Result<J> {
             obj(r)?.keys().map(String::as_str).collect::<BTreeSet<_>>() == expected,
             "Invalid release record fields"
         );
-        if !sdk {
+        if skill.is_none() {
             contracts::version(&r["contract_version"])?;
             contracts::version(&r["policy_version"])?;
         }
@@ -180,20 +205,20 @@ pub fn records(root: &Path, sdk: bool) -> Result<J> {
             commit_pattern.is_match(s(&src["commit"])?),
             "Invalid import commit"
         );
-        if sdk {
+        if skill.is_some() {
             ensure!(
                 digest(&import)? == s(&src["import_sha256"])?,
-                "Immutable SDK import changed"
+                "Immutable Skill import changed"
             );
             let imported = read(&import)?;
             ensure!(
                 imported["installed_skill"] == id.as_str(),
-                "SDK import identity mismatch"
+                "Skill import identity mismatch"
             );
             for k in ["repository", "commit", "path"] {
                 ensure!(
                     src[k] == imported[format!("source_{k}")],
-                    "SDK import provenance mismatch"
+                    "Skill import provenance mismatch"
                 );
             }
         } else {
@@ -202,16 +227,16 @@ pub fn records(root: &Path, sdk: bool) -> Result<J> {
     }
     Ok(out)
 }
-fn record_path(id: &str, sdk: bool) -> Result<String> {
+fn record_path(id: &str, skill: Option<&str>) -> Result<String> {
     ensure!(
         regex::Regex::new(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")?.is_match(id),
         "Invalid Skill identity"
     );
-    Ok(if sdk {
-        SDK_RECORD.into()
-    } else {
-        format!("tools/skill_packages/packages/{id}.json")
-    })
+    if let Some(selected) = skill {
+        ensure!(selected == id, "Standalone record selection mismatch");
+        return Ok(standalone(id).context("Unknown standalone Skill")?.0.into());
+    }
+    Ok(format!("tools/skill_packages/packages/{id}.json"))
 }
 fn copy(root: &Path, dest: &Path, files: &J) -> Result<()> {
     fs::create_dir_all(dest)?;
@@ -233,9 +258,9 @@ fn copy(root: &Path, dest: &Path, files: &J) -> Result<()> {
     }
     Ok(())
 }
-fn sources(root: &Path, sdk: bool, records: &J) -> Result<J> {
+fn sources(root: &Path, skill: Option<&str>, records: &J) -> Result<J> {
     let mut files = object();
-    let mut roots = vec![
+    let mut roots: Vec<String> = vec![
         "Cargo.toml",
         "Cargo.lock",
         "tools/cli",
@@ -244,23 +269,28 @@ fn sources(root: &Path, sdk: bool, records: &J) -> Result<J> {
         "tests/conftest.py",
         "tests/tools/skill_packages/skill_harness.py",
         "docs/architecture/skill-contracts.md",
-    ];
-    if sdk {
-        roots.extend([
-            "tools/skill_packages/recamera/api-notes.json",
-            "tools/skill_packages/recamera/api-http-notes.json",
-            "tests/skills/codecraft-development-recamera-pysdk",
-        ]);
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    if let Some(selected) = skill {
+        let (_, extra) = standalone(selected).context("Unknown standalone Skill")?;
+        roots.push(format!("tests/skills/{selected}"));
+        roots.extend(extra.iter().map(|value| (*value).to_owned()));
     } else {
-        roots.extend([
-            "tools/skill_packages/import.json",
-            "tools/skill_packages/upstream.json",
-            "tests/tools/skill_packages/test_protocol.py",
-            "tests/tools/skill_packages/test_onboarding.py",
-        ]);
+        roots.extend(
+            [
+                "tools/skill_packages/import.json",
+                "tools/skill_packages/upstream.json",
+                "tests/tools/skill_packages/test_protocol.py",
+                "tests/tools/skill_packages/test_onboarding.py",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
     }
     for path in roots {
-        let p = safe(root, path)?;
+        let p = safe(root, &path)?;
         if p.is_dir() {
             for (name, h) in obj(&inventory(&p)?)? {
                 files[format!("{path}/{name}")] = h.clone();
@@ -274,11 +304,11 @@ fn sources(root: &Path, sdk: bool, records: &J) -> Result<J> {
         for (name, h) in obj(&inventory(&safe(root, &dir)?)?)? {
             files[format!("{dir}/{name}")] = h.clone();
         }
-        let rp = record_path(id, sdk)?;
+        let rp = record_path(id, skill)?;
         files[&rp] = json!(digest(&safe(root, &rp)?)?);
         let import = s(&r["source"]["import_manifest"])?;
         files[import] = json!(digest(&safe(root, import)?)?);
-        if !sdk {
+        if skill.is_none() {
             let dir = format!("tests/skills/{id}");
             for (name, h) in obj(&inventory(&safe(root, &dir)?)?)? {
                 files[format!("{dir}/{name}")] = h.clone();
@@ -368,14 +398,14 @@ fn external(root: &Path, path: &Path, exists: bool) -> Result<PathBuf> {
     );
     Ok(canonical)
 }
-pub fn prepare(root: &Path, output: &Path, versions: &J, sdk: bool) -> Result<J> {
+pub fn prepare(root: &Path, output: &Path, versions: &J, skill: Option<&str>) -> Result<J> {
     let output = external(root, output, false)?;
-    let records = records(root, sdk)?;
+    let records = records(root, skill)?;
     ensure!(
         obj(versions)?.keys().all(|id| records.get(id).is_some()),
         "Unknown Skill in versions"
     );
-    let source = sources(root, sdk, &records)?;
+    let source = sources(root, skill, &records)?;
     let mut packages = object();
     let mut all = object();
     let mut baseline = object();
@@ -388,7 +418,7 @@ pub fn prepare(root: &Path, output: &Path, versions: &J, sdk: bool) -> Result<J>
             baseline[id] = inv.clone();
             let target = output.join(&path);
             copy(&source_dir, &target, &inv)?;
-            if !sdk {
+            if skill.is_none() {
                 let helper = "scripts/device_api.py";
                 let maintained = digest(&safe(root, HELPER)?)?;
                 ensure!(
@@ -403,13 +433,17 @@ pub fn prepare(root: &Path, output: &Path, versions: &J, sdk: bool) -> Result<J>
                 for (k, v) in obj(overrides)? {
                     let dest = match k.as_str() {
                         "skill_version" => "version",
-                        "api_version" | "contract_version" | "policy_version" if !sdk => k,
+                        "api_version" | "contract_version" | "policy_version"
+                            if skill.is_none() =>
+                        {
+                            k
+                        }
                         _ => bail!("Unknown version override"),
                     };
                     proposed[dest] = v.clone();
                 }
             }
-            let contract = if sdk {
+            let contract = if skill.is_some() {
                 None
             } else {
                 Some(read(&target.join("contract.json"))?)
@@ -425,7 +459,7 @@ pub fn prepare(root: &Path, output: &Path, versions: &J, sdk: bool) -> Result<J>
             } else {
                 "runtime"
             };
-            let record = record_path(id, sdk)?;
+            let record = record_path(id, skill)?;
             write(&output.join(&record), &proposed)?;
             all[&record] = json!(digest(&output.join(&record))?);
             for (name, h) in obj(&proposed["files"])? {
@@ -433,7 +467,7 @@ pub fn prepare(root: &Path, output: &Path, versions: &J, sdk: bool) -> Result<J>
             }
             packages[id] = json!({"record_path":record,"skill_path":path,"previous":previous,"proposed":proposed,"changes":diff,"classification":classification});
         }
-        let manifest = json!({"schema_version":3,"kind":"skill-release-candidate","selection":if sdk{SDK}else{"cloud"},"sources":source,"baseline_packages":baseline,"packages":packages,"files":all});
+        let manifest = json!({"schema_version":3,"kind":"skill-release-candidate","selection":skill.unwrap_or("cloud"),"sources":source,"baseline_packages":baseline,"packages":packages,"files":all});
         write(&output.join("manifest.json"), &manifest)?;
         Ok(
             json!({"path":output,"review_sha256":identity(&manifest),"packages":packages,"repository_changed":false,"api_execution":"not_run","published":false}),
@@ -448,7 +482,7 @@ pub fn inspect(
     root: &Path,
     candidate: &Path,
     reviewed: Option<&str>,
-    sdk: bool,
+    skill: Option<&str>,
 ) -> Result<(J, String)> {
     let candidate = external(root, candidate, true)?;
     let m = read(&candidate.join("manifest.json"))?;
@@ -468,7 +502,7 @@ pub fn inspect(
     ensure!(
         m["schema_version"] == 3
             && m["kind"] == "skill-release-candidate"
-            && m["selection"] == if sdk { SDK } else { "cloud" },
+            && m["selection"] == skill.unwrap_or("cloud"),
         "Invalid candidate schema/selection"
     );
     let sha = identity(&m);
@@ -481,9 +515,9 @@ pub fn inspect(
         inventory(&candidate)? == expected,
         "Candidate files drifted"
     );
-    let records = records(root, sdk)?;
+    let records = records(root, skill)?;
     ensure!(
-        sources(root, sdk, &records)? == m["sources"],
+        sources(root, skill, &records)? == m["sources"],
         "Maintained sources changed after preparation"
     );
     ensure!(
@@ -494,7 +528,7 @@ pub fn inspect(
     for (id, old) in obj(&records)? {
         let e = &m["packages"][id];
         let path = format!("skills/{id}");
-        let rp = record_path(id, sdk)?;
+        let rp = record_path(id, skill)?;
         ensure!(
             e["skill_path"] == path && e["record_path"] == rp && e["previous"] == *old,
             "Candidate identity changed"
@@ -510,7 +544,7 @@ pub fn inspect(
             inv == proposed["files"] && read(&safe(&candidate, &rp)?)? == *proposed,
             "Candidate fingerprints differ"
         );
-        let contract = if sdk {
+        let contract = if skill.is_some() {
             None
         } else {
             Some(read(&dir.join("contract.json"))?)
@@ -540,7 +574,7 @@ pub fn inspect(
     Ok((m, sha))
 }
 pub fn check_packages(root: &Path, installed: Option<&Path>) -> Result<J> {
-    let records = records(root, false)?;
+    let records = records(root, None)?;
     let mut results = vec![];
     for (id, r) in obj(&records)? {
         let (_, c) = crate::skills::package(root, id)?;
@@ -580,8 +614,13 @@ pub fn check_packages(root: &Path, installed: Option<&Path>) -> Result<J> {
     }
     Ok(json!({"status":"passed","results":results}))
 }
-pub fn validate(root: &Path, candidate: &Path, reviewed: Option<&str>, sdk: bool) -> Result<J> {
-    let (m, sha) = inspect(root, candidate, reviewed, sdk)?;
+pub fn validate(
+    root: &Path,
+    candidate: &Path,
+    reviewed: Option<&str>,
+    skill: Option<&str>,
+) -> Result<J> {
+    let (m, sha) = inspect(root, candidate, reviewed, skill)?;
     let staged = tempfile::tempdir()?;
     copy(root, staged.path(), &m["sources"]["files"])?;
     for e in obj(&m["packages"])?.values() {
@@ -592,13 +631,13 @@ pub fn validate(root: &Path, candidate: &Path, reviewed: Option<&str>, sdk: bool
     }
     copy(candidate, staged.path(), &m["files"])?;
     let mut paths = vec![];
-    if sdk {
+    if let Some(selected) = skill {
         ensure!(
-            inventory(&staged.path().join(format!("skills/{SDK}")))?
-                == m["packages"][SDK]["proposed"]["files"],
-            "SDK inventory differs"
+            inventory(&staged.path().join(format!("skills/{selected}")))?
+                == m["packages"][selected]["proposed"]["files"],
+            "Standalone Skill inventory differs"
         );
-        paths.push(format!("tests/skills/{SDK}"));
+        paths.push(format!("tests/skills/{selected}"));
     } else {
         check_packages(staged.path(), None)?;
         paths.extend([
@@ -651,7 +690,7 @@ pub fn validate(root: &Path, candidate: &Path, reviewed: Option<&str>, sdk: bool
         !rows.is_empty() && rows.iter().all(|r| r["status"] == "passed"),
         "Candidate conformance incomplete or failed: {checked}"
     );
-    inspect(root, candidate, Some(&sha), sdk)?;
+    inspect(root, candidate, Some(&sha), skill)?;
     Ok(
         json!({"status":"passed","review_sha256":sha,"checks":rows,"repository_changed":false,"api_execution":"not_run","published":false}),
     )
@@ -660,7 +699,7 @@ fn install_transaction(
     root: &Path,
     candidate: &Path,
     m: &J,
-    sdk: bool,
+    skill: Option<&str>,
     rename: &mut impl FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Vec<String>> {
     let stage = tempfile::Builder::new()
@@ -703,7 +742,7 @@ fn install_transaction(
                 "Applied package drift"
             );
         }
-        records(root, sdk)?;
+        records(root, skill)?;
         Ok(())
     })();
     if let Err(error) = transaction {
@@ -731,7 +770,7 @@ fn install_transaction(
     fs::remove_dir_all(stage)?;
     Ok(changed)
 }
-pub fn apply(root: &Path, candidate: &Path, reviewed: &str, sdk: bool) -> Result<J> {
+pub fn apply(root: &Path, candidate: &Path, reviewed: &str, skill: Option<&str>) -> Result<J> {
     ensure!(
         regex::Regex::new(r"^[a-f0-9]{64}$")?.is_match(reviewed),
         "Explicit reviewed digest required"
@@ -746,9 +785,10 @@ pub fn apply(root: &Path, candidate: &Path, reviewed: &str, sdk: bool) -> Result
     use std::io::Write;
     writeln!(file, "{reviewed}")?;
     let result = (|| -> Result<J> {
-        let mut checked = validate(root, candidate, Some(reviewed), sdk)?;
-        let (m, _) = inspect(root, candidate, Some(reviewed), sdk)?;
-        let changed = install_transaction(root, candidate, &m, sdk, &mut |a, b| fs::rename(a, b))?;
+        let mut checked = validate(root, candidate, Some(reviewed), skill)?;
+        let (m, _) = inspect(root, candidate, Some(reviewed), skill)?;
+        let changed =
+            install_transaction(root, candidate, &m, skill, &mut |a, b| fs::rename(a, b))?;
         checked["repository_changed"] = json!(!changed.is_empty());
         checked["changed"] = json!(changed);
         Ok(checked)
@@ -817,11 +857,10 @@ pub fn command(root: &Path, args: &[String]) -> Result<J> {
         "skill-release" => {
             let action = args.get(1).context("Release action required")?;
             let skill = option(args, "--skill")?;
-            ensure!(
-                skill.is_none() || skill.as_deref() == Some(SDK),
-                "Unknown Skill selection"
-            );
-            let sdk = skill.is_some();
+            if let Some(selected) = &skill {
+                ensure!(standalone(selected).is_some(), "Unknown Skill selection");
+            }
+            let selection = skill.as_deref();
             match action.as_str() {
                 "prepare" => prepare(
                     root,
@@ -830,19 +869,19 @@ pub fn command(root: &Path, args: &[String]) -> Result<J> {
                         .map(|p| read(Path::new(&p)))
                         .transpose()?
                         .unwrap_or(json!({})),
-                    sdk,
+                    selection,
                 ),
                 "check" => validate(
                     root,
                     Path::new(&option(args, "--candidate")?.context("--candidate required")?),
                     None,
-                    sdk,
+                    selection,
                 ),
                 "apply" => apply(
                     root,
                     Path::new(&option(args, "--candidate")?.context("--candidate required")?),
                     &option(args, "--review-sha256")?.context("--review-sha256 required")?,
-                    sdk,
+                    selection,
                 ),
                 _ => bail!("Unknown release action"),
             }
